@@ -1,0 +1,23 @@
+# Ultralytics YOLO-Seg 实例/语义分割训练配置（v2.1 Stage 2 寻优对比）
+task: yolo_seg
+model: yolo11n-seg.pt
+
+data:
+  root: data/processed/ablation_seg_v21
+  manifest: data/manifests/ablation_seg_v21.jsonl
+  dataset_dir: data/interim/yolo_ablation_seg
+
+train:
+  epochs: 8
+  imgsz: 512
+  batch: 8
+  device: cpu
+  workers: 0
+  lr0: 0.01
+  warmup_epochs: 1.0
+  cos_lr: true
+  close_mosaic: 2
+  cache: ram
+  save_period: 1
+  out_dir: artifacts/yolo
+  name: ablation_yolo11n_seg

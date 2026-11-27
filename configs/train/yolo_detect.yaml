@@ -1,0 +1,24 @@
+# Ultralytics YOLO 部件检测训练配置（v2.1 Stage 1/2 性能寻优）
+task: yolo_detect
+model: yolo11n.pt
+
+data:
+  root: data/raw/ttpla
+  manifest: data/manifests/detect_v1.jsonl
+  coco: data/processed/ttpla_coco/annotations.json
+  dataset_dir: data/interim/yolo_ttpla_detect
+
+train:
+  epochs: 10
+  imgsz: 512
+  batch: 8
+  device: cpu
+  workers: 0
+  lr0: 0.01
+  warmup_epochs: 1.0
+  cos_lr: true
+  close_mosaic: 2
+  cache: ram
+  save_period: 1
+  out_dir: artifacts/yolo
+  name: ttpla_yolo11n_det

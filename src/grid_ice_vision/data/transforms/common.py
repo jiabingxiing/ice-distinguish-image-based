@@ -32,6 +32,18 @@ def _imread_unicode(path: str | Path, flags: int) -> np.ndarray | None:
     return cv2.imdecode(buf, flags)
 
 
+def imwrite_unicode(path: str | Path, image: np.ndarray, params: list[int] | None = None) -> Path:
+    """写图，兼容 Windows 上的非 ASCII 路径（绕开 cv2.imwrite 的 ANSI 路径限制）。"""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    ext = p.suffix or ".png"
+    ok, buf = cv2.imencode(ext, image, params or [])
+    if not ok:
+        raise OSError(f"图像编码失败: {p}")
+    buf.tofile(str(p))
+    return p
+
+
 def load_image(path: str | Path) -> np.ndarray:
     """读图为 BGR uint8。"""
     img = _imread_unicode(path, cv2.IMREAD_COLOR)
