@@ -211,7 +211,12 @@ class InferencePipeline:
             pretrained=pc.pretrained,
             reg_max=int(get(cfg, "model.detector.reg_max", 8)),
         )
-        seg_model = UNetLite(backbone_name=backbone, pretrained=pc.pretrained)
+        seg_model = UNetLite(
+            backbone_name=backbone,
+            pretrained=pc.pretrained,
+            decoder_channels=int(get(cfg, "model.seg.decoder_channels", 64)),
+            use_casp=bool(get(cfg, "model.seg.use_casp", False)),
+        )
         if load_weights:
             _maybe_load(precip_model, pc.weights.get("precip"), device)
             _maybe_load(det_model, pc.weights.get("detector"), device)

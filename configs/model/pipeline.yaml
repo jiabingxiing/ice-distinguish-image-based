@@ -7,7 +7,11 @@ model:
   precip:
     use_film: true
   detector:
+    backend: gfl            # gfl | ultralytics
     reg_max: 8
+  seg:
+    backend: unetlite       # unetlite | yolo_seg
+    use_casp: false         # true 时在 UNetLite f4 注入 CoordAtt + StripPooling
 
 weights:
   precip: null            # artifacts/precip/precip-0.1.0/best.pt

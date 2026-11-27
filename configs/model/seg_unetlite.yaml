@@ -5,12 +5,14 @@ model:
   seg:
     decoder_channels: 64
     num_classes: 4          # background / exposed_asset / ice_accretion / icicle_bridge
+    use_casp: false         # 启用 CoordAtt + StripPooling 细长结构增强
 
 loss:
   lambda_dice: 1.0
   lambda_focal: 1.0
   lambda_bnd: 0.5
   fn_weight: 2.0            # FN 权重高于 FP
+  ignore_index: 255         # 忽略模糊边界环（255），无 255 像素时等价于 None
 
 infer:
   seg:

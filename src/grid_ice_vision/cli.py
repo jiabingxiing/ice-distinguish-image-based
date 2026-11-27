@@ -132,7 +132,7 @@ def train(
     from grid_ice_vision.features.ice.model import UNetLite
     from grid_ice_vision.features.precipitation.model import PrecipitationNet
     from grid_ice_vision.training.engine import TrainConfig, fit
-    from grid_ice_vision.training.steps import det_step, precip_step, seg_step
+    from grid_ice_vision.training.steps import det_step, make_seg_step, precip_step
 
     train_loader, val_loader, _ = _build_loaders(cfg, task)
     backbone = str(get(cfg, "model.backbone", "mobilenetv4_conv_small"))
@@ -142,11 +142,23 @@ def train(
             model: Any = PrecipitationNet(
                 backbone, pretrained, use_film=bool(get(cfg, "model.precip.use_film", True))
             )
-            step = precip_step
+            step: Any = precip_step
             monitor, mode = "macro_f1_micro", "max"
         elif task == "seg":
-            model = UNetLite(backbone, pretrained)
-            step = seg_step
+            model = UNetLite(
+                backbone,
+                pretrained,
+                decoder_channels=int(get(cfg, "model.seg.decoder_channels", 64)),
+                use_casp=bool(get(cfg, "model.seg.use_casp", False)),
+            )
+            raw_ign = get(cfg, "loss.ignore_index", None)
+            step = make_seg_step(
+                ignore_index=int(raw_ign) if raw_ign is not None else None,
+                lambda_dice=float(get(cfg, "loss.lambda_dice", 1.0)),
+                lambda_focal=float(get(cfg, "loss.lambda_focal", 1.0)),
+                lambda_bnd=float(get(cfg, "loss.lambda_bnd", 0.5)),
+                fn_weight=float(get(cfg, "loss.fn_weight", 2.0)),
+            )
             monitor, mode = "dice_ice", "max"
         else:
             model = DetectionNet(backbone, pretrained)
@@ -214,19 +226,24 @@ def evaluate(
         raise typer.Exit(subprocess.call(cmd))
     _, loader, _ = _build_loaders(cfg, task, eval_split=split)
     from grid_ice_vision.training.engine import evaluate as run_eval
-    from grid_ice_vision.training.steps import det_step, precip_step, seg_step
+    from grid_ice_vision.training.steps import det_step, make_seg_step, precip_step
 
     ckpt = get(cfg, "model.weights")
     if task == "precip":
         from grid_ice_vision.features.precipitation.model import PrecipitationNet
 
         model: Any = PrecipitationNet(str(get(cfg, "model.backbone", "mobilenetv4_conv_small")))
-        step = precip_step
+        step: Any = precip_step
     elif task == "seg":
         from grid_ice_vision.features.ice.model import UNetLite
 
-        model = UNetLite(str(get(cfg, "model.backbone", "mobilenetv4_conv_small")))
-        step = seg_step
+        model = UNetLite(
+            str(get(cfg, "model.backbone", "mobilenetv4_conv_small")),
+            decoder_channels=int(get(cfg, "model.seg.decoder_channels", 64)),
+            use_casp=bool(get(cfg, "model.seg.use_casp", False)),
+        )
+        raw_ign = get(cfg, "loss.ignore_index", None)
+        step = make_seg_step(ignore_index=int(raw_ign) if raw_ign is not None else None)
     else:
         from grid_ice_vision.features.detection.model import DetectionNet
 
@@ -331,7 +348,11 @@ def export(
         model: Any = PrecipitationNet(backbone)
         keys = ("weather_logits", "intensity_logits")
     elif task == "seg":
-        model = UNetLite(backbone)
+        model = UNetLite(
+            backbone,
+            decoder_channels=int(get(cfg, "model.seg.decoder_channels", 64)),
+            use_casp=bool(get(cfg, "model.seg.use_casp", False)),
+        )
         keys = None
     else:
         model = DetectionNet(backbone)

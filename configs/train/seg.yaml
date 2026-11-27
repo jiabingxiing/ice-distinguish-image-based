@@ -12,6 +12,16 @@ data:
 model:
   backbone: mobilenetv4_conv_small
   pretrained: true
+  seg:
+    use_casp: false
+    decoder_channels: 64
+
+loss:
+  ignore_index: 255
+  lambda_dice: 1.0
+  lambda_focal: 1.0
+  lambda_bnd: 0.5
+  fn_weight: 2.0
 
 train:
   epochs: 24
