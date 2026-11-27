@@ -86,6 +86,59 @@ class SegPrediction:
         return encode_rle(self.mask)
 
 
+def resolve_roi_bbox(
+    h: int, w: int, roi_bbox: tuple[float, float, float, float] | None
+) -> tuple[int, int, int, int]:
+    """将浮点 ROI 坐标裁剪并规整为有效的整数图像切片区间。"""
+    if roi_bbox is None:
+        return 0, 0, w, h
+    x1, y1, x2, y2 = (round(v) for v in roi_bbox)
+    x1, y1 = max(0, x1), max(0, y1)
+    x2, y2 = min(w, max(x2, x1 + 1)), min(h, max(y2, y1 + 1))
+    return x1, y1, x2, y2
+
+
+def normalize_seg_rgb(crop_bgr: np.ndarray) -> np.ndarray:
+    """将 BGR 裁剪图转为零均值单位方差 float32 RGB（与 PyTorch 推理同口径）。"""
+    rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    return (rgb - _MEAN) / _STD
+
+
+def finalize_seg_prediction(
+    prob_np: np.ndarray,
+    roi_bbox: tuple[int, int, int, int],
+    cfg: SegInferConfig,
+    *,
+    is_insulator: bool = False,
+) -> SegPrediction:
+    """由 ROI 空间概率图生成标准化 SegPrediction（PyTorch/ONNX 共享）。"""
+    mask = prob_np.argmax(axis=0).astype(np.uint8)
+    ice = int(((mask == 2) | (mask == 3)).sum())
+    exposed = int((mask == 1).sum())
+    cov: float | None
+    try:
+        cov = coverage_ratio(ice, exposed)
+    except ValueError:
+        cov = None
+
+    conf = float(prob_np[2:4][:, mask >= 2].mean()) if ice > 0 else float(prob_np[0].mean())
+
+    bridge: float | None = None
+    if is_insulator:
+        gap = exposed + ice
+        bridge = bridge_ratio(int((mask == 3).sum()), gap)
+
+    return SegPrediction(
+        mask=mask,
+        probs=prob_np.astype(np.float32, copy=False),
+        coverage=cov,
+        ice_present=bool(cov is not None and cov >= cfg.min_coverage),
+        confidence=round(min(max(conf, 0.0), 1.0), 4),
+        bridge=bridge,
+        roi_bbox=roi_bbox,
+    )
+
+
 class IceSegInferencer:
     def __init__(
         self, model: UNetLite, cfg: SegInferConfig | None = None, device: str = "cpu"
@@ -93,6 +146,7 @@ class IceSegInferencer:
         self.model = model.to(device).eval()
         self.cfg = cfg or SegInferConfig()
         self.device = device
+        self.model_name = model.backbone.spec.name
 
     @torch.no_grad()
     def predict(
@@ -102,16 +156,10 @@ class IceSegInferencer:
         is_insulator: bool = False,
     ) -> SegPrediction:
         h, w = image_bgr.shape[:2]
-        if roi_bbox is None:
-            x1, y1, x2, y2 = 0, 0, w, h
-        else:
-            x1, y1, x2, y2 = (round(v) for v in roi_bbox)
-            x1, y1 = max(0, x1), max(0, y1)
-            x2, y2 = min(w, max(x2, x1 + 1)), min(h, max(y2, y1 + 1))
+        x1, y1, x2, y2 = resolve_roi_bbox(h, w, roi_bbox)
         crop = image_bgr[y1:y2, x1:x2]
 
-        rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        rgb = (rgb - _MEAN) / _STD
+        rgb = normalize_seg_rgb(crop)
         t = torch.from_numpy(rgb.transpose(2, 0, 1)).unsqueeze(0).to(self.device)
         t = F.interpolate(
             t, size=(self.cfg.input_size, self.cfg.input_size), mode="bilinear", align_corners=False
@@ -120,36 +168,9 @@ class IceSegInferencer:
         logits = self.model(t)
         probs = logits.softmax(dim=1)
         probs_full = F.interpolate(probs, size=crop.shape[:2], mode="bilinear", align_corners=False)
-        mask = probs_full.argmax(dim=1)[0].cpu().numpy().astype(np.uint8)
         prob_np = probs_full[0].cpu().numpy().astype(np.float32)
-
-        ice = ((mask == 2) | (mask == 3)).sum()
-        exposed = (mask == 1).sum()
-        cov: float | None
-        try:
-            cov = coverage_ratio(int(ice), int(exposed))
-        except ValueError:
-            cov = None
-
-        # 置信度：覆冰像素上的平均冰类概率（无冰时取背景置信度）
-        if ice > 0:
-            conf = float(prob_np[2:4][:, mask >= 2].mean()) if ice > 0 else 0.0
-        else:
-            conf = float(prob_np[0].mean())
-
-        bridge: float | None = None
-        if is_insulator:
-            gap = int((mask == 1).sum() + ice)  # 以设备像素近似伞裙间隙
-            bridge = bridge_ratio(int((mask == 3).sum()), gap)
-
-        return SegPrediction(
-            mask=mask,
-            probs=prob_np,
-            coverage=cov,
-            ice_present=bool(cov is not None and cov >= self.cfg.min_coverage),
-            confidence=round(min(max(conf, 0.0), 1.0), 4),
-            bridge=bridge,
-            roi_bbox=(x1, y1, x2, y2),
+        return finalize_seg_prediction(
+            prob_np, (x1, y1, x2, y2), self.cfg, is_insulator=is_insulator
         )
 
 

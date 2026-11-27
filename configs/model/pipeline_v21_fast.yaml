@@ -1,0 +1,99 @@
+# 全链路推理配置 v2.1 极速档（Stage 2 Pareto 速度最优端）
+# 对应消融结论（artifacts/reports/perf_ablation_v21.json）：
+#   - 检测：EXP-D2 YOLO11n-Detect（TTPLA mAP@0.50 = 0.5270）
+#   - 分割：EXP-S3 YOLO11n-Seg（640x480 单独分割 CPU P50 = 51.5 ms, P95 = 52.9 ms）
+device: cpu
+
+model:
+  backbone: mobilenetv4_conv_small
+  pretrained: false
+  precip:
+    use_film: true
+  detector:
+    backend: ultralytics    # gfl | ultralytics
+    reg_max: 8
+  seg:
+    backend: yolo_seg       # unetlite | yolo_seg
+    decoder_channels: 64
+    use_casp: false
+
+weights:
+  precip: null
+  detector: artifacts/yolo/ttpla_yolo11n_det/weights/best.pt
+  seg: artifacts/yolo/ablation_yolo11n_seg/weights/best.pt
+  ice_type: null
+  ice_type_roi_csv: configs/data/monitor_roi_v1.csv
+  calibration: configs/model/precip_calibration.json
+
+evidence_dir: artifacts/evidence
+
+infer:
+  precip:
+    lam: 0.30
+    tau_reject: 0.45
+    h_max: 1.80
+  detector:
+    score_thr: 0.30
+    nms_thr: 0.50
+    imgsz: 512
+    tile: 640
+    overlap: 0.20
+  seg:
+    input_size: 384
+    min_coverage: 0.03
+
+quality:
+  blur_degraded: 0.60
+  blur_unusable: 0.80
+  exposure_degraded: 0.25
+  exposure_unusable: 0.45
+  block_energy_degraded: 0.15
+  block_energy_unusable: 0.05
+  night_mean_gray: 20.0
+  grid: [6, 8]
+  lens_window: 5
+  lens_frames: 3
+
+severity:
+  grades:
+    G0: {max_coverage: 0.03}
+    G1: {max_coverage: 0.15}
+    G2: {max_coverage: 0.30}
+    G3: {max_coverage: 0.50}
+    G4: {max_coverage: null}
+  rho:
+    default: 900
+    by_type: {glaze: 900, rime: 350, wet_snow: 350, mixed: 600, none: 900, unknown: 900}
+  ice_type:
+    mode: none_rule
+  insulator_pa:
+    band_all_min: 0.60
+    band_contrast_min: 0.25
+    uniform_tol: 0.15
+    min_ice_px: 8
+    min_asset_px: 200
+
+baseline:
+  iou_min: 0.60
+  ecc_corr_min: 0.60
+  max_candidates: 3
+  max_age_hours: 0.0
+  allow_unregistered: false
+
+alarm:
+  version: "1.0.0"
+  require_measured: true
+  levels:
+    I:   {d_eq_mm: {min: 0.001, max: 5.0},  gamma: {min: 0.0, max: 0.3}, bridge: {min: 0.0, max: 0.2}}
+    II:  {d_eq_mm: {min: 5.0, max: 10.0},   gamma: {min: 0.3, max: 0.5}, bridge: {min: 0.2, max: 0.5}}
+    III: {d_eq_mm: {min: 10.0, max: 20.0},  gamma: {min: 0.5, max: 0.8}, bridge: {min: 0.5, max: 0.8}}
+    IV:  {d_eq_mm: {min: 20.0, max: null},  gamma: {min: 0.8, max: null}, bridge: {min: 0.8, max: null}}
+  debounce:
+    escalate_frames: 3
+    deescalate_frames: 5
+  ekf:
+    dt_minutes: 15
+    growth_rate_max_mm_per_h: 3.0
+    innovation_gate_sigma: 3.0
+    process_noise: {d: 0.5, rate: 0.2}
+    measurement_noise_mm: 1.5

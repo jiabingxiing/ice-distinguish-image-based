@@ -34,10 +34,13 @@ def main() -> int:
 
     cfg = load_config(args.config)
     pipe = InferencePipeline.from_config(cfg, device=args.device)
-    print(
-        f"模型：precip={pipe.precip.model.backbone.spec.name} "
-        f"det={pipe.detector.model.backbone.spec.name} seg={pipe.seg.model.backbone.spec.name}"
-    )
+    det_name = getattr(pipe.detector, "model_name", None)
+    if det_name is None:
+        det_name = pipe.detector.model.backbone.spec.name
+    seg_name = getattr(pipe.seg, "model_name", None)
+    if seg_name is None:
+        seg_name = pipe.seg.model.backbone.spec.name
+    print(f"模型：precip={pipe.precip.model.backbone.spec.name} det={det_name} seg={seg_name}")
 
     stats = latency_stats(
         lambda: pipe.run(img, "bench", write_evidence=False), n_warmup=1, n_runs=args.runs

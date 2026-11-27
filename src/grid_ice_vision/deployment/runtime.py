@@ -9,13 +9,24 @@ import numpy as np
 
 
 class OnnxRuntimeModel:
-    def __init__(self, path: str | Path, providers: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        providers: list[str] | None = None,
+        intra_op_threads: int | None = None,
+    ) -> None:
         import onnxruntime as ort
 
         p = Path(path)
         if not p.exists():
             raise FileNotFoundError(f"ONNX 模型不存在: {p}")
-        self.session = ort.InferenceSession(str(p), providers=providers or ["CPUExecutionProvider"])
+        so = ort.SessionOptions()
+        if intra_op_threads is not None:
+            so.intra_op_num_threads = max(1, int(intra_op_threads))
+            so.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(
+            str(p), sess_options=so, providers=providers or ["CPUExecutionProvider"]
+        )
         self.input_name = self.session.get_inputs()[0].name
         self.output_names = [o.name for o in self.session.get_outputs()]
 

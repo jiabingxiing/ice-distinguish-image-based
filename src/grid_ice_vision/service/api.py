@@ -113,10 +113,16 @@ def create_app(
     @app.get("/v1/model/info")
     def model_info() -> dict[str, Any]:
         p = _pipe()
+        det_backbone = getattr(p.detector, "model_name", None)
+        if det_backbone is None:
+            det_backbone = p.detector.model.backbone.spec.name
+        seg_backbone = getattr(p.seg, "model_name", None)
+        if seg_backbone is None:
+            seg_backbone = p.seg.model.backbone.spec.name
         return {
             "precip_backbone": p.precip.model.backbone.spec.name,
-            "detector_backbone": p.detector.model.backbone.spec.name,
-            "seg_backbone": p.seg.model.backbone.spec.name,
+            "detector_backbone": str(det_backbone),
+            "seg_backbone": str(seg_backbone),
             "ice_type_mode": p.rho.mode,
             "ice_type_model": p.ice_type_service.model_version if p.ice_type_service else None,
             "config_hash": p._cfg_hash[:16],

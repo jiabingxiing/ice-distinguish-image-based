@@ -60,7 +60,11 @@ from grid_ice_vision.features.quality.gate import (
     assess_quality,
 )
 from grid_ice_vision.features.severity.calibration import resolve_calibration
-from grid_ice_vision.features.severity.geometry import measure_widths
+from grid_ice_vision.features.severity.geometry import (
+    area_ratio_width_px,
+    measure_widths,
+    width_area_consistency,
+)
 from grid_ice_vision.features.severity.grading import SeverityThresholds, grade_from_coverage
 from grid_ice_vision.features.severity.ice_type import (
     IceTypeSource,
@@ -76,7 +80,10 @@ from grid_ice_vision.features.severity.insulator_pa import (
     InsulatorPaResult,
     compute_insulator_pa,
 )
-from grid_ice_vision.features.severity.thickness import estimate_thickness
+from grid_ice_vision.features.severity.thickness import (
+    estimate_elliptical_thickness,
+    estimate_thickness,
+)
 
 log = get_logger("pipeline")
 
@@ -141,9 +148,9 @@ class PipelineConfig:
             min_coverage=float(get(cfg, "infer.seg.min_coverage", 0.03)),
             lam=float(get(cfg, "infer.precip.lam", 0.3)),
             quality=dict(cfg.get("quality", {}) or {}),
-            precip=dict(cfg.get("precip", {}) or {}),
-            detector=dict(cfg.get("detector", {}) or {}),
-            seg=dict(cfg.get("seg", {}) or {}),
+            precip=dict(cfg.get("precip") or get(cfg, "infer.precip") or {}),
+            detector=dict(cfg.get("detector") or get(cfg, "infer.detector") or {}),
+            seg=dict(cfg.get("seg") or get(cfg, "infer.seg") or {}),
             alarm=dict(cfg.get("alarm", {}) or cfg.get("rules", {}) or {}),
             severity=dict(cfg.get("severity", {}) or {}),
             raw=cfg,
@@ -161,6 +168,8 @@ class InferencePipeline:
         cfg: PipelineConfig,
         scaler: TemperatureScaler | None = None,
         ice_type_service: OnnxIceTypeService | None = None,
+        detector_backend: Any | None = None,
+        seg_backend: Any | None = None,
     ) -> None:
         self.cfg = cfg
         self.device = cfg.device
@@ -172,13 +181,21 @@ class InferencePipeline:
             lam=cfg.lam,
             device=cfg.device,
         )
-        self.detector = DetectorInferencer(
-            detector_model,
-            DetectorInferConfig.from_config(cfg.detector or cfg.raw),
-            device=cfg.device,
+        self.detector: Any = (
+            detector_backend
+            if detector_backend is not None
+            else DetectorInferencer(
+                detector_model,
+                DetectorInferConfig.from_config(cfg.detector or cfg.raw),
+                device=cfg.device,
+            )
         )
-        self.seg = IceSegInferencer(
-            seg_model, SegInferConfig.from_config(cfg.seg or cfg.raw), device=cfg.device
+        self.seg: Any = (
+            seg_backend
+            if seg_backend is not None
+            else IceSegInferencer(
+                seg_model, SegInferConfig.from_config(cfg.seg or cfg.raw), device=cfg.device
+            )
         )
         self.ice_type_service = ice_type_service
         self.quality_th = QualityThresholds.from_config(cfg.quality or cfg.raw)
@@ -217,10 +234,60 @@ class InferencePipeline:
             decoder_channels=int(get(cfg, "model.seg.decoder_channels", 64)),
             use_casp=bool(get(cfg, "model.seg.use_casp", False)),
         )
+        det_backend_name = str(get(cfg, "model.detector.backend", "gfl")).lower()
+        seg_backend_name = str(get(cfg, "model.seg.backend", "unetlite")).lower()
+        det_backend_obj: Any | None = None
+        seg_backend_obj: Any | None = None
+
         if load_weights:
             _maybe_load(precip_model, pc.weights.get("precip"), device)
-            _maybe_load(det_model, pc.weights.get("detector"), device)
-            _maybe_load(seg_model, pc.weights.get("seg"), device)
+            if det_backend_name == "gfl":
+                _maybe_load(det_model, pc.weights.get("detector"), device)
+            if seg_backend_name == "unetlite":
+                w_seg_p = pc.weights.get("seg")
+                if w_seg_p and str(w_seg_p).lower().endswith(".onnx"):
+                    from grid_ice_vision.deployment.seg_runtime import load_onnx_seg_inferencer
+
+                    casp_tag = "+casp" if bool(get(cfg, "model.seg.use_casp", False)) else ""
+                    seg_backend_obj = load_onnx_seg_inferencer(
+                        str(w_seg_p),
+                        SegInferConfig.from_config(pc.seg or cfg),
+                        model_name=f"onnx:{backbone}{casp_tag}",
+                    )
+                else:
+                    _maybe_load(seg_model, w_seg_p, device)
+
+        if det_backend_name == "ultralytics":
+            from grid_ice_vision.features.detection.yolo_backend import (
+                YoloDetectorConfig,
+                build_yolo_detector,
+            )
+
+            w_det = pc.weights.get("detector") or get(cfg, "model.detector.weights")
+            if not w_det:
+                raise ValueError("model.detector.backend=ultralytics 时必须提供 weights.detector")
+            det_cfg = YoloDetectorConfig.from_config(
+                {"detector": {**get(cfg, "model.detector", {}), **pc.detector, "device": device}}
+            )
+            det_backend_obj = build_yolo_detector(str(w_det), det_cfg)
+        elif det_backend_name != "gfl":
+            raise ValueError(f"未知检测后端: {det_backend_name!r}（仅支持 gfl / ultralytics）")
+
+        if seg_backend_name == "yolo_seg":
+            from grid_ice_vision.features.ice.yolo_seg_backend import (
+                YoloSegConfig,
+                build_yolo_seg,
+            )
+
+            w_seg = pc.weights.get("seg") or get(cfg, "model.seg.weights")
+            if not w_seg:
+                raise ValueError("model.seg.backend=yolo_seg 时必须提供 weights.seg")
+            seg_cfg = YoloSegConfig.from_config(
+                {"seg": {**get(cfg, "model.seg", {}), **pc.seg, "device": device}}
+            )
+            seg_backend_obj = build_yolo_seg(str(w_seg), seg_cfg)
+        elif seg_backend_name != "unetlite":
+            raise ValueError(f"未知分割后端: {seg_backend_name!r}（仅支持 unetlite / yolo_seg）")
         scaler = TemperatureScaler()
         cal_path = Path(pc.weights.get("calibration") or "configs/model/precip_calibration.json")
         if cal_path.exists():
@@ -244,7 +311,16 @@ class InferencePipeline:
             else:
                 log.warning("配置了 ice_type 权重但文件不存在，退回 none_rule：%s", p_onnx)
 
-        return cls(precip_model, det_model, seg_model, pc, scaler, ice_type_service=ice_service)
+        return cls(
+            precip_model,
+            det_model,
+            seg_model,
+            pc,
+            scaler,
+            ice_type_service=ice_service,
+            detector_backend=det_backend_obj,
+            seg_backend=seg_backend_obj,
+        )
 
     # ------------------------------------------------------------------ 推理
     def run(
@@ -468,14 +544,47 @@ class InferencePipeline:
             )
 
         rho, rho_src = self.rho.resolve(ice_type, requires_review=ice_type_review)
-        est = estimate_thickness(
-            w_ice_px=wm.width_px,
-            w0_px=w0_px,
-            alpha_mm_per_px=alpha,
-            d0_mm=calib.d0_mm,
-            rho_ice=rho,
-            design_ice_mm=calib.design_ice_mm,
-        )
+        # 面积比交叉校验（有同机位无冰基准时启用，异常大差异触发人工复核）
+        if baseline_mask is not None and not is_insulator:
+            try:
+                base_obj = (np.asarray(baseline_mask) >= 1).astype(np.uint8)
+                w_area = area_ratio_width_px(obj_mask, base_obj, w0_px)
+                consistent, _rel = width_area_consistency(wm.width_px, w_area)
+                if not consistent:
+                    review = True
+            except ValueError:
+                pass
+
+        # 椭圆截面优先：双视角给出 (a_mm, b_mm) 或仅补正交短径 b_mm 时启用质量守恒椭圆公式
+        if calib.a_mm is not None and calib.b_mm is not None:
+            est = estimate_elliptical_thickness(
+                a_mm=calib.a_mm,
+                b_mm=calib.b_mm,
+                d0_mm=calib.d0_mm,
+                alpha_mm_per_px=alpha,
+                w0_px=w0_px,
+                rho_ice=rho,
+                design_ice_mm=calib.design_ice_mm,
+            )
+        elif calib.b_mm is not None:
+            est = estimate_elliptical_thickness(
+                a_mm=wm.width_px * alpha,
+                b_mm=calib.b_mm,
+                d0_mm=calib.d0_mm,
+                alpha_mm_per_px=alpha,
+                w0_px=w0_px,
+                rho_ice=rho,
+                design_ice_mm=calib.design_ice_mm,
+            )
+        else:
+            est = estimate_thickness(
+                w_ice_px=wm.width_px,
+                w0_px=w0_px,
+                alpha_mm_per_px=alpha,
+                d0_mm=calib.d0_mm,
+                rho_ice=rho,
+                design_ice_mm=calib.design_ice_mm,
+            )
 
         ekf = ThicknessEKF(self.ekf_cfg)
         if history:
@@ -571,11 +680,17 @@ class InferencePipeline:
         evidence: dict[str, str],
         t_start: float,
     ) -> InferenceResult:
+        det_name = getattr(self.detector, "model_name", None)
+        if det_name is None:
+            det_name = self.detector.model.backbone.spec.name
+        seg_name = getattr(self.seg, "model_name", None)
+        if seg_name is None:
+            seg_name = self.seg.model.backbone.spec.name
         model_ver = {
             "pipeline": _PIPELINE_VERSION,
             "precip": self.precip.model.backbone.spec.name,
-            "detector": self.detector.model.backbone.spec.name,
-            "seg": self.seg.model.backbone.spec.name,
+            "detector": str(det_name),
+            "seg": str(seg_name),
         }
         if self.ice_type_service is not None:
             model_ver["ice_type"] = self.ice_type_service.model_version
