@@ -231,3 +231,33 @@ def estimate_thickness(
         ),
         gamma=load_ratio(d_eq, design_ice_mm),
     )
+
+
+def estimate_elliptical_thickness(
+    a_mm: float,
+    b_mm: float,
+    d0_mm: float,
+    alpha_mm_per_px: float,
+    w0_px: float,
+    rho_ice: float = RHO_STANDARD,
+    design_ice_mm: float | None = None,
+    sigma_w_px: float = 0.5,
+    sigma_alpha_rel: float = 0.05,
+) -> ThicknessEstimate:
+    """椭圆截面双视角/偏心积冰厚度解算，返回统一 `ThicknessEstimate` 审计结构。"""
+    d_eq = elliptical_equivalent_thickness_mm(a_mm, b_mm, d0_mm, rho_ice=rho_ice)
+    d_geom = math.sqrt(a_mm * b_mm)
+    d_radial_geom = max(0.0, 0.5 * (d_geom - d0_mm))
+    w_eq_px = d_geom / alpha_mm_per_px if alpha_mm_per_px > 0 else w0_px
+    return ThicknessEstimate(
+        w_ice_px=w_eq_px,
+        w0_px=w0_px,
+        alpha_mm_per_px=alpha_mm_per_px,
+        d_radial_mm=d_radial_geom,
+        d_eq_mm=d_eq,
+        rho_ice=rho_ice,
+        uncertainty_mm=thickness_uncertainty_mm(
+            w_eq_px, alpha_mm_per_px, sigma_w_px, sigma_alpha_rel
+        ),
+        gamma=load_ratio(d_eq, design_ice_mm),
+    )

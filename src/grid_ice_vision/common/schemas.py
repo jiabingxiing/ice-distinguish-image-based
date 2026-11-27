@@ -115,6 +115,8 @@ class CalibInput(BaseModel):
     d_ref_mm: float | None = Field(default=None, gt=0.0, description="刚性金具已知物理尺寸")
     w_ref_px: float | None = Field(default=None, gt=0.0, description="刚性金具像素宽度")
     alpha_mm_per_px: float | None = Field(default=None, gt=0.0, description="外部给定的尺度因子")
+    a_mm: float | None = Field(default=None, gt=0.0, description="椭圆截面覆冰长径（mm）")
+    b_mm: float | None = Field(default=None, gt=0.0, description="椭圆截面覆冰短径（mm）")
 
 
 # --------------------------------------------------------------------- 输出

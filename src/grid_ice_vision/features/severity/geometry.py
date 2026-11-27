@@ -367,3 +367,32 @@ def bridge_ratio(icicle_pixels: int, gap_pixels: int) -> float | None:
     if gap_pixels <= 0:
         return None
     return float(min(icicle_pixels / gap_pixels, 1.0))
+
+
+def area_ratio_width_px(
+    obj_mask: np.ndarray,
+    baseline_obj_mask: np.ndarray,
+    w0_px: float,
+) -> float:
+    """借鉴 DTL-IceNet 面积比思路：按同机位有冰/无冰轮廓面积比估算等效像素宽度。
+
+    用于骨架法向测量遇局部遮挡或碎片化掩码时的交叉校验。
+    """
+    if w0_px <= 0:
+        raise ValueError("w0_px 必须为正")
+    area_cur = int((np.asarray(obj_mask) > 0).sum())
+    area_ref = int((np.asarray(baseline_obj_mask) > 0).sum())
+    if area_ref <= 0:
+        raise ValueError("无冰基准轮廓面积为 0，无法按面积比估算宽度")
+    return float(w0_px * (area_cur / area_ref))
+
+
+def width_area_consistency(
+    skeleton_width_px: float,
+    area_width_px: float,
+    max_rel_diff: float = 0.50,
+) -> tuple[bool, float]:
+    """校验骨架法向宽度与面积比宽度的一致性，返回 `(是否一致, 相对差异)`。"""
+    denom = max(skeleton_width_px, area_width_px, 1e-6)
+    rel_diff = abs(skeleton_width_px - area_width_px) / denom
+    return rel_diff <= max_rel_diff, float(rel_diff)

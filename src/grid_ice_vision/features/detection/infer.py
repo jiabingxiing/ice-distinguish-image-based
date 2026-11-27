@@ -88,6 +88,7 @@ class DetectorInferencer:
         self.cfg = cfg or DetectorInferConfig()
         self.device = device
         self.reg_max = model.reg_max
+        self.model_name = model.backbone.spec.name
 
     @torch.no_grad()
     def _run_tile(self, tile_bgr: np.ndarray) -> tuple[Tensor, Tensor, Tensor]:

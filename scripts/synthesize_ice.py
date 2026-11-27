@@ -23,13 +23,17 @@ import cv2
 import numpy as np
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 
+from grid_ice_vision.data.transforms.common import imwrite_unicode
 from grid_ice_vision.features.severity.geometry import (
     measure_widths,
     resample_polyline,
     skeleton_polyline,
     tangents_and_normals,
 )
-from grid_ice_vision.features.severity.thickness import equivalent_thickness_mm
+from grid_ice_vision.features.severity.thickness import (
+    elliptical_equivalent_thickness_mm,
+    equivalent_thickness_mm,
+)
 
 
 @dataclass
@@ -111,6 +115,11 @@ def make_synthetic_scene(
     shape: str = "cylinder",
     sag_px: float = 40.0,
     seed: int = 0,
+    bare_radius_px: int = 5,
+    elliptical_ratio: float = 1.0,
+    degrade_lowres: bool = False,
+    include_icicle: bool = False,
+    ignore_border: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """从零生成一张「天空 + 裸导线 + 覆冰」的合成图，返回 (image, mask, truth)。"""
     rng = np.random.default_rng(seed)
@@ -126,7 +135,7 @@ def make_synthetic_scene(
     xs = np.arange(40, width - 40)
     curve = height / 2 + sag_px * ((xs - width / 2) / (width / 2)) ** 2 - sag_px
     for x, y in zip(xs, curve, strict=True):
-        cv2.circle(bare, (int(x), round(y)), 5, 1, -1)
+        cv2.circle(bare, (int(x), round(y)), bare_radius_px, 1, -1)
 
     ice = expand_cross_section(
         bare, IceShapeSpec(shape=shape, thickness_px=thickness_px, seed=seed)
@@ -139,23 +148,75 @@ def make_synthetic_scene(
         out, ice_only.astype(np.uint8), IceShapeSpec(shape=shape, thickness_px=thickness_px), rng
     )
 
+    icicle_mask = np.zeros((height, width), dtype=np.uint8)
+    if include_icicle and int(ice_only.sum()) > 16:
+        sample_xs = np.linspace(width * 0.22, width * 0.78, int(rng.integers(4, 9)), dtype=int)
+        for ix in sample_xs:
+            ys = np.where(ice[:, ix] > 0)[0]
+            if ys.size == 0:
+                continue
+            y_top = int(ys.max())
+            length = int(rng.integers(10, max(14, round(12 + thickness_px * 1.8))))
+            half_w = int(rng.integers(2, 5))
+            if y_top + length >= height - 2:
+                continue
+            pts = np.array(
+                [
+                    [ix - half_w, y_top],
+                    [ix + half_w, y_top],
+                    [ix, y_top + length],
+                ],
+                dtype=np.int32,
+            )
+            cv2.fillPoly(icicle_mask, [pts], 1)
+        icicle_only = (icicle_mask == 1) & (bare == 0) & (~ice_only)
+        if icicle_only.any():
+            out = _texture_ice(
+                out,
+                icicle_only.astype(np.uint8),
+                IceShapeSpec(shape=shape, thickness_px=thickness_px),
+                rng,
+            )
+    else:
+        icicle_only = np.zeros((height, width), dtype=bool)
+
+    if degrade_lowres:
+        dw, dh = max(64, width // 2), max(48, height // 2)
+        out = cv2.GaussianBlur(out, (3, 3), 0)
+        out = cv2.resize(out, (dw, dh), interpolation=cv2.INTER_AREA)
+        out = cv2.resize(out, (width, height), interpolation=cv2.INTER_LINEAR)
+
     mask = np.zeros((height, width), dtype=np.uint8)
     mask[bare == 1] = 1
     mask[ice_only] = 2
+    mask[icicle_only] = 3
+    if ignore_border and int((mask > 0).sum()) > 0:
+        fg_bin = (mask > 0).astype(np.uint8)
+        k3 = np.ones((3, 3), dtype=np.uint8)
+        ring = (cv2.dilate(fg_bin, k3, iterations=1) - cv2.erode(fg_bin, k3, iterations=1)) > 0
+        mask[ring] = 255
 
     wm_bare = measure_widths(bare, spacing=4.0)
     wm_ice = measure_widths(ice, spacing=4.0)
     alpha = 30.0 / wm_bare.width_px
     d_radial = 0.5 * (wm_ice.width_px - wm_bare.width_px) * alpha
+    a_mm_true = (wm_bare.width_px + 2.0 * thickness_px) * alpha
+    b_mm_true = 30.0 + (a_mm_true - 30.0) * elliptical_ratio
+    d_eq_ell_true = elliptical_equivalent_thickness_mm(a_mm_true, b_mm_true, 30.0, 900.0)
     truth = {
         "shape": shape,
         "thickness_px": thickness_px,
+        "bare_radius_px": bare_radius_px,
+        "elliptical_ratio": elliptical_ratio,
+        "a_mm_true": round(a_mm_true, 4),
+        "b_mm_true": round(b_mm_true, 4),
         "w0_px": round(wm_bare.width_px, 4),
         "w_ice_px": round(wm_ice.width_px, 4),
         "alpha_mm_per_px": round(alpha, 6),
         "d_radial_mm_true": round(thickness_px * alpha, 4),
         "d_radial_mm_measured": round(d_radial, 4),
         "d_eq_mm_true": round(equivalent_thickness_mm(thickness_px * alpha, 30.0, 900.0), 4),
+        "d_eq_ellipse_mm_true": round(d_eq_ell_true, 4),
         "width_err_px": round(abs(wm_ice.width_px - wm_bare.width_px - 2 * thickness_px), 4),
         "seed": seed,
     }
@@ -210,8 +271,8 @@ def synthesize_from_image(
         "is_synthetic": True,
     }
 
-    cv2.imwrite(str(out / f"{name}.jpg"), rendered)
-    cv2.imwrite(str(out / f"{name}_mask.png"), mask)
+    imwrite_unicode(out / f"{name}.jpg", rendered)
+    imwrite_unicode(out / f"{name}_mask.png", mask)
     (out / f"{name}.json").write_text(json.dumps(truth, ensure_ascii=False, indent=2), "utf-8")
     return truth
 
@@ -248,8 +309,8 @@ def generate_batch(spec: BatchSpec) -> list[dict[str, Any]]:
             seed=int(rng.integers(1e6)),
         )
         name = f"synth_{i:05d}"
-        cv2.imwrite(str(out / f"{name}.jpg"), img)
-        cv2.imwrite(str(out / f"{name}_mask.png"), mask)
+        imwrite_unicode(out / f"{name}.jpg", img)
+        imwrite_unicode(out / f"{name}_mask.png", mask)
         truth.update({"image": f"{name}.jpg", "mask": f"{name}_mask.png", "is_synthetic": True})
         (out / f"{name}.json").write_text(json.dumps(truth, ensure_ascii=False, indent=2), "utf-8")
         records.append(truth)

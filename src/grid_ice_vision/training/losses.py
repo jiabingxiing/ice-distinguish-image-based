@@ -122,20 +122,21 @@ class BoundaryLoss(nn.Module):
 
 
 class SegmentationLoss(nn.Module):
-    """L_seg = λ_dice·Dice + λ_focal·Focal + λ_bnd·Boundary（默认 1.0/1.0/0.5）。
+    """L_seg = λ_dice·Dice(fg) + λ_focal·Focal(all) + λ_bnd·Boundary + λ_ce·CE(all)。
 
-    只在**前景类**（ice_accretion / icicle_bridge）上算 Dice 与 Boundary：
-    背景与裸露设备由 Focal 负责压制，否则背景占比过高会淹没梯度。
+    修复多分类闭环：在 `foreground=(1, 2, 3)` 上算 FN-aware Dice，同时在全类别
+    `0..C-1` 上算 Focal 与掩码交叉熵，避免背景/裸露导线通道缺乏梯度导致坍缩。
     """
 
     def __init__(
         self,
         num_classes: int = 4,
-        foreground: tuple[int, ...] = (2, 3),
+        foreground: tuple[int, ...] = (1, 2, 3),
         ice_class: int = 2,
         lambda_dice: float = 1.0,
         lambda_focal: float = 1.0,
         lambda_bnd: float = 0.5,
+        lambda_ce: float = 0.5,
         fn_weight: float = 2.0,
         ignore_index: int | None = None,
     ) -> None:
@@ -146,6 +147,7 @@ class SegmentationLoss(nn.Module):
         self.lambda_dice = lambda_dice
         self.lambda_focal = lambda_focal
         self.lambda_bnd = lambda_bnd
+        self.lambda_ce = lambda_ce
         self.ignore_index = ignore_index
         self.dice = DiceLoss(fn_weight=fn_weight)
         self.focal = FocalLoss()
@@ -159,24 +161,36 @@ class SegmentationLoss(nn.Module):
 
         dice_term = logits.new_zeros(())
         for c in self.foreground:
-            dice_term = dice_term + self.dice(logits[:, c], (target == c).float(), valid_mask=valid)
+            if c < self.num_classes:
+                dice_term = dice_term + self.dice(
+                    logits[:, c], (target == c).float(), valid_mask=valid
+                )
         dice_term = dice_term / max(len(self.foreground), 1)
 
         focal_term = logits.new_zeros(())
-        for c in self.foreground:
+        for c in range(self.num_classes):
             focal_term = focal_term + self.focal(
                 logits[:, c], (target == c).float(), valid_mask=valid
             )
-        focal_term = focal_term / max(len(self.foreground), 1)
+        focal_term = focal_term / max(self.num_classes, 1)
 
         bnd_term = self.bnd(
             logits[:, self.ice_class], (target == self.ice_class).float(), valid_mask=valid
         )
 
+        if valid is not None:
+            safe_t = torch.where(valid, target, torch.zeros_like(target))
+            ce_map = F.cross_entropy(logits, safe_t, reduction="none")
+            valid_f = valid.to(dtype=logits.dtype)
+            ce_term = (ce_map * valid_f).sum() / valid_f.sum().clamp_min(1.0)
+        else:
+            ce_term = F.cross_entropy(logits, target)
+
         return (
             self.lambda_dice * dice_term
             + self.lambda_focal * focal_term
             + self.lambda_bnd * bnd_term
+            + self.lambda_ce * ce_term
         )
 
     @torch.no_grad()

@@ -22,11 +22,25 @@ class SegmentationDataset(Dataset[dict[str, Any]]):
         size: int = 512,
         train: bool = False,
         seed: int = 0,
+        *,
+        hsv_p: float = 0.0,
+        degrade_p: float = 0.0,
+        letterbox_p: float = 0.0,
     ) -> None:
         self.records = records
         self.root = Path(root)
         self.size = size
-        self.aug = IceAugment(out_size=size, seed=seed) if train else None
+        self.aug = (
+            IceAugment(
+                out_size=size,
+                hsv_p=hsv_p,
+                degrade_p=degrade_p,
+                letterbox_p=letterbox_p,
+                seed=seed,
+            )
+            if train
+            else None
+        )
 
     def __len__(self) -> int:
         return len(self.records)

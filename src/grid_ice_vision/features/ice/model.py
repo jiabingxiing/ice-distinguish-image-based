@@ -121,6 +121,83 @@ class UNetLite(nn.Module):
         return F.interpolate(logits, size=(h, w), mode="bilinear", align_corners=False)
 
 
+class _ASPPWithSP(nn.Module):
+    """DTL-IceNet 风格 ASPP + StripPooling（兼容任意 timm 骨干通道数）。"""
+
+    def __init__(self, in_channels: int, out_channels: int = 64) -> None:
+        super().__init__()
+        self.b0 = ConvBNAct(in_channels, out_channels, 1)
+        self.b1 = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, 3, padding=6, dilation=6, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.SiLU(inplace=True),
+        )
+        self.b2 = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, 3, padding=12, dilation=12, bias=False),
+            nn.BatchNorm2d(out_channels),
+            nn.SiLU(inplace=True),
+        )
+        self.sp = StripPooling(in_channels)
+        self.sp_proj = ConvBNAct(in_channels, out_channels, 1)
+        # 全局池化分支空间尺寸为 1×1，训练时 batch=1 不能走 BatchNorm2d，改用 GroupNorm
+        self.pool_proj = nn.Sequential(
+            nn.Conv2d(in_channels, out_channels, 1, bias=False),
+            nn.GroupNorm(min(8, out_channels), out_channels),
+            nn.SiLU(inplace=True),
+        )
+        self.fuse = ConvBNAct(out_channels * 5, out_channels, 1)
+
+    def forward(self, x: Tensor) -> Tensor:
+        h, w = x.shape[-2:]
+        gp = F.interpolate(
+            self.pool_proj(x.mean(dim=(2, 3), keepdim=True)),
+            size=(h, w),
+            mode="bilinear",
+            align_corners=False,
+        )
+        sp = self.sp_proj(self.sp(x))
+        return self.fuse(torch.cat([self.b0(x), self.b1(x), self.b2(x), sp, gp], dim=1))
+
+
+class DeepLabV3PlusCASP(nn.Module):
+    """DTL-IceNet 原版对照架构：timm 骨干 + CoordAtt + ASPP(SP) + 单次浅层跳连。
+
+    用于 Stage 2 消融对照，验证 `UNetLite+CASP` 三级高分辨率跳连是否优于单跳连。
+    """
+
+    def __init__(
+        self,
+        backbone_name: str = "mobilenetv4_conv_small",
+        pretrained: bool = False,
+        num_classes: int = 4,
+        decoder_channels: int = 64,
+    ) -> None:
+        super().__init__()
+        self.backbone: Backbone = build_backbone(backbone_name, pretrained)
+        chans = list(self.backbone.spec.channels)
+        c1, c4 = chans[-4], chans[-1]
+        d = decoder_channels
+        self.ca = CoordAtt(c4, c4)
+        self.aspp = _ASPPWithSP(c4, d)
+        self.low_proj = ConvBNAct(c1, 48, 1)
+        self.cat_conv = nn.Sequential(
+            ConvBNAct(d + 48, d, 3),
+            ConvBNAct(d, d, 3),
+        )
+        self.cls_conv = nn.Conv2d(d, num_classes, 1)
+        self.num_classes = num_classes
+
+    def forward(self, x: Tensor) -> Tensor:
+        h, w = x.shape[-2:]
+        feats = self.backbone(x)[-4:]
+        f1, f4 = feats[0], feats[-1]
+        high = self.aspp(self.ca(f4))
+        low = self.low_proj(f1)
+        high = F.interpolate(high, size=low.shape[-2:], mode="bilinear", align_corners=False)
+        out = self.cls_conv(self.cat_conv(torch.cat([high, low], dim=1)))
+        return F.interpolate(out, size=(h, w), mode="bilinear", align_corners=False)
+
+
 class IceTypeGradeNet(nn.Module):
     """T4：ROI 图像 + 4 类掩码 → 覆冰类型（len(ICE_TYPES) 类）+ 视觉等级（G0–G4, CORAL）。"""
 

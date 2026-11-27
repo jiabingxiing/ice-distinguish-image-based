@@ -240,14 +240,21 @@ def evaluate(
 
 
 def save_checkpoint(
-    model: nn.Module, cfg: TrainConfig, metrics: dict[str, float], epoch: int
+    model: nn.Module,
+    cfg: TrainConfig,
+    metrics: dict[str, float],
+    epoch: int,
+    *,
+    is_best: bool = True,
 ) -> Path:
     out = Path(cfg.out_dir) / cfg.task / cfg.version
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"epoch{epoch:03d}.pt"
     payload = {"state_dict": model.state_dict(), "metrics": metrics, "epoch": epoch}
     torch.save(payload, path)
-    torch.save(payload, out / "best.pt")
+    torch.save(payload, out / "last.pt")
+    if is_best:
+        torch.save(payload, out / "best.pt")
     return path
 
 
@@ -318,9 +325,11 @@ def fit(
         if not math.isfinite(value):
             log.warning("epoch %d 的 %s 非有限值（%s），跳过保存", epoch, monitor, value)
             continue
-        if stopper.step(value):
-            best = {**va.metrics, "loss": va.loss, "epoch": float(epoch)}
-            save_checkpoint(model, cfg, best, epoch)
+        cur_metrics = {**va.metrics, "loss": va.loss, "epoch": float(epoch)}
+        improved = stopper.step(value)
+        if improved:
+            best = cur_metrics
+        save_checkpoint(model, cfg, cur_metrics, epoch, is_best=improved)
         if stopper.should_stop:
             log.info("早停于 epoch %d（best=%s=%.4f）", epoch, monitor, stopper.best)
             break

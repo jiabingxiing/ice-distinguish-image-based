@@ -96,6 +96,11 @@ def make_seg_step(
                 if ignore_index is not None
                 else torch.ones_like(target, dtype=torch.bool)
             )
+            exp_p = (pred == 1) & valid
+            exp_t = (target == 1) & valid
+            dice_exp = (
+                2 * (exp_p & exp_t).sum().float() / (exp_p.sum() + exp_t.sum() + 1e-6)
+            ).item()
             ice_p = (pred == 2) & valid
             ice_t = (target == 2) & valid
             inter = (ice_p & ice_t).sum().float()
@@ -103,8 +108,9 @@ def make_seg_step(
             ice_all_p = ((pred == 2) | (pred == 3)) & valid
             ice_all_t = ((target == 2) | (target == 3)) & valid
             inter_all = (ice_all_p & ice_all_t).sum().float()
-            dice_fg = (2 * inter_all / (ice_all_p.sum() + ice_all_t.sum() + 1e-6)).item()
-        return loss, {"dice_ice": dice, "dice_fg": dice_fg}
+            dice_ice_all = (2 * inter_all / (ice_all_p.sum() + ice_all_t.sum() + 1e-6)).item()
+            dice_fg = 0.5 * (dice_exp + dice_ice_all)
+        return loss, {"dice_ice": dice, "dice_exposed": dice_exp, "dice_fg": dice_fg}
 
     return _step
 
