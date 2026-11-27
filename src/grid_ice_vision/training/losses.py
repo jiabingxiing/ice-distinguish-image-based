@@ -14,8 +14,19 @@ from torch import Tensor
 
 
 # ------------------------------------------------------------------ 分割损失
+def _resolve_valid_mask(
+    valid_mask: Tensor | None, target: Tensor, ignore_index: int | None
+) -> Tensor | None:
+    """合并外部 valid_mask 与 target == ignore_index，返回 bool 掩码或 None。"""
+    mask: Tensor | None = valid_mask.bool() if valid_mask is not None else None
+    if ignore_index is not None:
+        ig = target != ignore_index
+        mask = ig if mask is None else (mask & ig)
+    return mask
+
+
 class DiceLoss(nn.Module):
-    """FN-aware Dice：漏检权重高于误检。
+    """FN-aware Dice：漏检权重高于误检，支持可选 valid_mask 屏蔽忽略像素。
 
     标准 Dice 对 FN 与 FP 等权，但漏掉覆冰的代价远高于多标一块冰。
     权重只加在分母的 FN 项上：`w_FN=2.0` 时 FN 的惩罚是 FP 的两倍。
@@ -26,28 +37,50 @@ class DiceLoss(nn.Module):
         self.fn_weight = fn_weight
         self.eps = eps
 
-    def forward(self, logits: Tensor, target: Tensor) -> Tensor:
+    def forward(self, logits: Tensor, target: Tensor, valid_mask: Tensor | None = None) -> Tensor:
         prob = torch.sigmoid(logits)
-        target = target.float()
-        tp = (prob * target).sum()
-        fn = ((1.0 - prob) * target).sum() * self.fn_weight
-        fp = (prob * (1.0 - target)).sum()
+        if valid_mask is not None:
+            valid = valid_mask.to(dtype=logits.dtype)
+            if not bool((valid > 0).any()):
+                return (logits * 0.0).sum()
+            prob = prob * valid
+            target_f = target.float() * valid
+            tp = (prob * target_f).sum()
+            fn = ((1.0 - prob) * target_f).sum() * self.fn_weight
+            fp = (prob * (1.0 - target_f) * valid).sum()
+            return 1.0 - (2.0 * tp + self.eps) / (2.0 * tp + fn + fp + self.eps)
+
+        target_f = target.float()
+        tp = (prob * target_f).sum()
+        fn = ((1.0 - prob) * target_f).sum() * self.fn_weight
+        fp = (prob * (1.0 - target_f)).sum()
         return 1.0 - (2.0 * tp + self.eps) / (2.0 * tp + fn + fp + self.eps)
 
 
 class FocalLoss(nn.Module):
-    """二值 Focal：抑制易分负样本（大片背景）。"""
+    """二值 Focal：抑制易分负样本（大片背景），支持可选 valid_mask 屏蔽忽略像素。"""
 
     def __init__(self, alpha: float = 0.75, gamma: float = 2.0) -> None:
         super().__init__()
         self.alpha = alpha
         self.gamma = gamma
 
-    def forward(self, logits: Tensor, target: Tensor) -> Tensor:
-        target = target.float()
-        bce = F.binary_cross_entropy_with_logits(logits, target, reduction="none")
+    def forward(self, logits: Tensor, target: Tensor, valid_mask: Tensor | None = None) -> Tensor:
+        if valid_mask is not None:
+            valid = valid_mask.to(dtype=logits.dtype)
+            if not bool((valid > 0).any()):
+                return (logits * 0.0).sum()
+            target_f = target.float() * valid
+            bce = F.binary_cross_entropy_with_logits(logits, target_f, reduction="none")
+            p_t = torch.exp(-bce)
+            alpha_t = self.alpha * target_f + (1.0 - self.alpha) * (1.0 - target_f)
+            loss_map = alpha_t * (1.0 - p_t).pow(self.gamma) * bce
+            return (loss_map * valid).sum() / valid.sum()
+
+        target_f = target.float()
+        bce = F.binary_cross_entropy_with_logits(logits, target_f, reduction="none")
         p_t = torch.exp(-bce)
-        alpha_t = self.alpha * target + (1.0 - self.alpha) * (1.0 - target)
+        alpha_t = self.alpha * target_f + (1.0 - self.alpha) * (1.0 - target_f)
         return (alpha_t * (1.0 - p_t).pow(self.gamma) * bce).mean()
 
 
@@ -61,7 +94,7 @@ def boundary_band(target: Tensor, kernel: int = 3) -> Tensor:
 
 
 class BoundaryLoss(nn.Module):
-    """边界加权 BCE。
+    """边界加权 BCE，支持可选 valid_mask 屏蔽忽略像素与边界伪线。
 
     覆冰厚度精度完全取决于边界位置，因此边界像素的误差要单独放大。
     """
@@ -71,7 +104,17 @@ class BoundaryLoss(nn.Module):
         self.weight = weight
         self.kernel = kernel
 
-    def forward(self, logits: Tensor, target: Tensor) -> Tensor:
+    def forward(self, logits: Tensor, target: Tensor, valid_mask: Tensor | None = None) -> Tensor:
+        if valid_mask is not None:
+            valid = valid_mask.to(dtype=logits.dtype)
+            if not bool((valid > 0).any()):
+                return (logits * 0.0).sum()
+            clean_target = target.float() * valid
+            band = boundary_band(clean_target, self.kernel)
+            w = 1.0 + self.weight * band
+            loss = F.binary_cross_entropy_with_logits(logits, clean_target, reduction="none")
+            return (loss * w * valid).sum() / valid.sum()
+
         band = boundary_band(target, self.kernel)
         w = 1.0 + self.weight * band
         loss = F.binary_cross_entropy_with_logits(logits, target.float(), reduction="none")
@@ -94,6 +137,7 @@ class SegmentationLoss(nn.Module):
         lambda_focal: float = 1.0,
         lambda_bnd: float = 0.5,
         fn_weight: float = 2.0,
+        ignore_index: int | None = None,
     ) -> None:
         super().__init__()
         self.num_classes = num_classes
@@ -102,23 +146,32 @@ class SegmentationLoss(nn.Module):
         self.lambda_dice = lambda_dice
         self.lambda_focal = lambda_focal
         self.lambda_bnd = lambda_bnd
+        self.ignore_index = ignore_index
         self.dice = DiceLoss(fn_weight=fn_weight)
         self.focal = FocalLoss()
         self.bnd = BoundaryLoss()
 
-    def forward(self, logits: Tensor, target: Tensor) -> Tensor:
+    def forward(self, logits: Tensor, target: Tensor, valid_mask: Tensor | None = None) -> Tensor:
         """logits: (B, C, H, W)；target: (B, H, W) 的 long 类别索引。"""
+        valid = _resolve_valid_mask(valid_mask, target, self.ignore_index)
+        if valid is not None and not bool(valid.any()):
+            return (logits * 0.0).sum()
+
         dice_term = logits.new_zeros(())
         for c in self.foreground:
-            dice_term = dice_term + self.dice(logits[:, c], (target == c).float())
+            dice_term = dice_term + self.dice(logits[:, c], (target == c).float(), valid_mask=valid)
         dice_term = dice_term / max(len(self.foreground), 1)
 
         focal_term = logits.new_zeros(())
         for c in self.foreground:
-            focal_term = focal_term + self.focal(logits[:, c], (target == c).float())
+            focal_term = focal_term + self.focal(
+                logits[:, c], (target == c).float(), valid_mask=valid
+            )
         focal_term = focal_term / max(len(self.foreground), 1)
 
-        bnd_term = self.bnd(logits[:, self.ice_class], (target == self.ice_class).float())
+        bnd_term = self.bnd(
+            logits[:, self.ice_class], (target == self.ice_class).float(), valid_mask=valid
+        )
 
         return (
             self.lambda_dice * dice_term
@@ -127,17 +180,32 @@ class SegmentationLoss(nn.Module):
         )
 
     @torch.no_grad()
-    def components(self, logits: Tensor, target: Tensor) -> dict[str, float]:
+    def components(
+        self, logits: Tensor, target: Tensor, valid_mask: Tensor | None = None
+    ) -> dict[str, float]:
         """消融实验用：返回各分量数值。"""
+        valid = _resolve_valid_mask(valid_mask, target, self.ignore_index)
         return {
             "dice": float(
-                self.dice(logits[:, self.foreground[0]], (target == self.foreground[0]).float())
+                self.dice(
+                    logits[:, self.foreground[0]],
+                    (target == self.foreground[0]).float(),
+                    valid_mask=valid,
+                )
             ),
             "focal": float(
-                self.focal(logits[:, self.foreground[0]], (target == self.foreground[0]).float())
+                self.focal(
+                    logits[:, self.foreground[0]],
+                    (target == self.foreground[0]).float(),
+                    valid_mask=valid,
+                )
             ),
             "boundary": float(
-                self.bnd(logits[:, self.ice_class], (target == self.ice_class).float())
+                self.bnd(
+                    logits[:, self.ice_class],
+                    (target == self.ice_class).float(),
+                    valid_mask=valid,
+                )
             ),
         }
 

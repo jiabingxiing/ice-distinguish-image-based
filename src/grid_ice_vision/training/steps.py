@@ -6,6 +6,7 @@ CLI 都不需要知道任务细节。
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import torch
@@ -64,20 +65,55 @@ def precip_step(
     return loss, metrics
 
 
+def make_seg_step(
+    *,
+    ignore_index: int | None = None,
+    lambda_dice: float = 1.0,
+    lambda_focal: float = 1.0,
+    lambda_bnd: float = 0.5,
+    fn_weight: float = 2.0,
+) -> Callable[[nn.Module, dict[str, Any], str], tuple[Tensor, dict[str, float]]]:
+    """构造可配置 ignore_index 与分项权重的分割单步计算函数。"""
+
+    def _step(
+        model: nn.Module, batch: dict[str, Any], phase: str
+    ) -> tuple[Tensor, dict[str, float]]:
+        logits = model(batch["image"])
+        target: Tensor = batch["mask"]
+        criterion = SegmentationLoss(
+            num_classes=logits.shape[1],
+            lambda_dice=lambda_dice,
+            lambda_focal=lambda_focal,
+            lambda_bnd=lambda_bnd,
+            fn_weight=fn_weight,
+            ignore_index=ignore_index,
+        )
+        loss = criterion(logits, target)
+        with torch.no_grad():
+            pred = logits.argmax(dim=1)
+            valid = (
+                target != ignore_index
+                if ignore_index is not None
+                else torch.ones_like(target, dtype=torch.bool)
+            )
+            ice_p = (pred == 2) & valid
+            ice_t = (target == 2) & valid
+            inter = (ice_p & ice_t).sum().float()
+            dice = (2 * inter / (ice_p.sum() + ice_t.sum() + 1e-6)).item()
+            ice_all_p = ((pred == 2) | (pred == 3)) & valid
+            ice_all_t = ((target == 2) | (target == 3)) & valid
+            inter_all = (ice_all_p & ice_all_t).sum().float()
+            dice_fg = (2 * inter_all / (ice_all_p.sum() + ice_all_t.sum() + 1e-6)).item()
+        return loss, {"dice_ice": dice, "dice_fg": dice_fg}
+
+    return _step
+
+
 def seg_step(
     model: nn.Module, batch: dict[str, Any], phase: str
 ) -> tuple[Tensor, dict[str, float]]:
     """4 类分割：FN-aware Dice + Focal + Boundary。"""
-    logits = model(batch["image"])
-    target: Tensor = batch["mask"]
-    criterion = SegmentationLoss(num_classes=logits.shape[1])
-    loss = criterion(logits, target)
-    with torch.no_grad():
-        pred = logits.argmax(dim=1)
-        ice_p, ice_t = pred == 2, target == 2
-        inter = (ice_p & ice_t).sum().float()
-        dice = (2 * inter / (ice_p.sum() + ice_t.sum() + 1e-6)).item()
-    return loss, {"dice_ice": dice}
+    return make_seg_step(ignore_index=None)(model, batch, phase)
 
 
 def det_step(
@@ -102,4 +138,4 @@ def qwk_step_placeholder() -> None:  # pragma: no cover - 预留接口
     return None
 
 
-__all__ = ["det_step", "precip_step", "seg_step"]
+__all__ = ["det_step", "make_seg_step", "precip_step", "seg_step"]
