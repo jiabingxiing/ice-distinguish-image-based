@@ -109,6 +109,34 @@ def equivalent_thickness_mm(
     return math.sqrt(r_eq_sq) - r0
 
 
+def elliptical_equivalent_thickness_mm(
+    a_mm: float,
+    b_mm: float,
+    d0_mm: float,
+    rho_ice: float = RHO_STANDARD,
+    rho_std: float = RHO_STANDARD,
+) -> float:
+    """椭圆截面覆冰折算到标准密度的等值覆冰厚度（mm）。
+
+    质量守恒关系：
+        rho_ice · π/4 · (a_mm · b_mm - d0_mm²) = rho_std · π · ((r0 + d_eq)² - r0²)
+    当 a_mm == b_mm == d0_mm + 2·d_radial 时，数学上严格等价于 `equivalent_thickness_mm`。
+    """
+    if d0_mm <= 0:
+        raise ValueError("d0_mm 必须为正")
+    if a_mm <= 0 or b_mm <= 0:
+        raise ValueError("椭圆长短径 a_mm、b_mm 必须为正")
+    if rho_ice <= 0 or rho_std <= 0:
+        raise ValueError("密度必须为正")
+
+    cross_diff = a_mm * b_mm - d0_mm**2
+    if cross_diff <= 0:
+        return 0.0
+    r0 = d0_mm / 2.0
+    r_eq_sq = (rho_ice / rho_std) * (cross_diff / 4.0) + r0**2
+    return math.sqrt(r_eq_sq) - r0
+
+
 def ice_mass_per_meter(
     d_radial_mm: float,
     d0_mm: float,
