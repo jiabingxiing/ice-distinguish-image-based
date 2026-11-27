@@ -1,7 +1,16 @@
+---
+doc_type: reference
+status: active
+topic: acceptance-targets
+canonical: true
+scope: project
+---
 # 验收指标（三栏制）
 
-> 依据 `../plans/IMPLEMENTATION_PLAN.md` §15.4；v2.0 阶段的门限以
-> `../plans/电网覆冰智能识别_v2.0-实现计划.md` §1.3 为准，两者冲突时以 v2.0 为准。
+> 依据 `../../plans/IMPLEMENTATION_PLAN.md` §15.4（v1.0 归档）；v2.0 阶段的门限以
+> `../../plans/电网覆冰智能识别_v2.0-实现计划.md` §1.3 为准，两者冲突时以 v2.0 为准；
+> v2.1 阶段的门限以 `../../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md` §1.3 为准，
+> 与 v2.0 冲突时以 v2.1 为准。
 > **硬门槛** = 不达标则阶段不算完成；**软目标** = 努力方向；
 > **文献参考** = 论文报告值，仅作对照，**不是本项目承诺**。
 

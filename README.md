@@ -6,9 +6,10 @@
 以统一 JSON 契约接入电网运维平台。
 
 > 远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>（公开，默认分支 `main`）。
-> 本仓库是 `docs/IMPLEMENTATION_PLAN.md`（合并版 v1.0）的代码落地，
-> 当前实施基线为 `docs/电网覆冰智能识别_v2.0-实现计划.md`。
-> 计划与调研文档集中在 `docs/`，本文件只描述**怎么跑**与**边界在哪**。
+> 本仓库是 `../plans/IMPLEMENTATION_PLAN.md`（合并版 v1.0）的代码落地，
+> 当前实施基线为 `../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md`（v2.1）。
+> 计划与调研文档的唯一真源是工作区根 `../plans/`，本仓库 `docs/` 只放验证记录与设计文档。
+> 本文件只描述**怎么跑**与**边界在哪**。
 
 ---
 
@@ -127,9 +128,13 @@ tests/        unit（每次提交）/ integration（每次 PR）/ e2e（每日�
 ## 7. 版本
 
 - `0.1.0` — P0–P4 工程闭环（方法 + 合成验证）。生产精度未验证。
-- `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.1.0`；
-  计划中的 v2.0（`0.2.0`）尚未开始实现。
-- **分支现状（2026-11-26）**：`master` 已合入 `feat/ice-type-cpu-v1`（含纯 CPU 冰型基线、
->   ONNX 运行时、受控 pipeline/API/CLI、ADR-0004），并已合并远程 `main`。
->   远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>。
->   旧的 `feat/m0-paths-preflight`（`b708335`）与 `feat/v2-scut-upgrade`（`18d9110`）已完全包含，可删除。
+- `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.1.0`。
+- **分支现状（2026-11-27 实测）**：
+  - `master` = `eb0efc3`，与 `origin/main` 完全同步（0 ahead / 0 behind），已含纯 CPU 冰型基线、
+    ONNX 运行时、受控 pipeline/API/CLI、ADR-0004。
+  - 当前检出分支 `feat/dtl-icenet-casp-ellipse`，领先 `master` 7 个提交：CASP 分割增强、
+    椭圆截面等值冰厚、YOLO11n 检测/分割后端、`ignore_index` 掩码损失、v2.1 Stage 2 消融报告。
+    **这 7 个提交尚未进入 `master`，也未推送。**
+  - `feat/m0-paths-preflight` 与 `feat/v2-scut-upgrade` 两个分支已删除；其内容（`b708335`、`18d9110`）
+    已被 `master` 包含。
+- 远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>。

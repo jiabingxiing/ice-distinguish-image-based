@@ -1,3 +1,10 @@
+---
+doc_type: model-card
+status: active
+topic: model-card-ice-type-v1
+canonical: true
+scope: project
+---
 # 模型卡：SCUT 覆冰类型四分类纯 CPU 基线 (`ice_type_v1`)
 
 - **模型版本**：`v1`（对应实验 `v1_p2_rbf`，冻结 `mobilenetv3_small_100` + `StandardScaler` + RBF `SVC` (`C=0.1`) + 温度标定）

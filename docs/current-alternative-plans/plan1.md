@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: archived
+topic: alt-plan-1
+canonical: false
+scope: project
+---
 # 基于图像的电网覆冰、降水类型及程度识别算法：开源调研与代码项目实现计划
 
 调研基准日期：2026 年 10 月 19 日｜技术方向：计算机视觉、边缘 AI、电力设备状态监测

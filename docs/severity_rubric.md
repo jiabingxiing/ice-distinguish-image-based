@@ -1,3 +1,10 @@
+---
+doc_type: reference
+status: active
+topic: severity-rubric
+canonical: true
+scope: project
+---
 # 覆冰视觉等级 rubric（G0–G4）
 
 > ⚠️ **G 级是项目内部指标，不得等同于任何电力行业规程等级。**

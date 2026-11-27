@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: perf-ablation-v21
+canonical: false
+scope: project
+---
 # Stage 2 受控性能寻优与消融对比报告（v2.1 T07）
 
 > 生成时间：`2026-11-27T14:53:48+08:00`  

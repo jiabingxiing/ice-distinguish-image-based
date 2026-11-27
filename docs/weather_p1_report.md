@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: weather-p1
+canonical: false
+scope: project
+---
 # P1 天气分类基线报告（WEAPD）
 
 > 数据：Xiao Haixia, *Weather phenomenon database (WEAPD)*, Harvard Dataverse,

@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: cpu-fallback
+canonical: false
+scope: project
+---
 # CPU 替代可行性评估（GPU 到位前的本轮范围）
 
 > **状态**：本轮基于本机实测（LENOVO YOGA 14s / Ryzen 7 4800U，8C/16T，16 GB，**无 NVIDIA GPU** /

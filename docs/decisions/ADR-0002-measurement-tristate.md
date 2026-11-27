@@ -1,3 +1,10 @@
+---
+doc_type: adr
+status: active
+topic: decision-0002
+canonical: true
+scope: project
+---
 # ADR-0002：厚度输出采用三态可信度，而不是"总是给个数"
 
 - 状态：已采纳

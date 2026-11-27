@@ -1,3 +1,10 @@
+---
+doc_type: reference
+status: active
+topic: cpu-training-budget
+canonical: false
+scope: project
+---
 # CPU-only 训练预算与取舍
 
 > 本机：LENOVO YOGA 14s 2020 / Ryzen 7 4800U（8C/16T，Zen 2，**无 AVX-512**）/ 16 GB LPDDR4X / **无 GPU**。

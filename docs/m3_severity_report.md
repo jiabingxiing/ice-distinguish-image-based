@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: m3-severity
+canonical: false
+scope: project
+---
 # M3 双轨严重程度：CPU 可交付部分的实现与验证报告
 
 > **范围**：计划 §5.1 里程碑 M3 中**不依赖训练权重**的部分。

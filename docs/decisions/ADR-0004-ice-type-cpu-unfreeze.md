@@ -1,7 +1,14 @@
+---
+doc_type: adr
+status: active
+topic: decision-0004
+canonical: true
+scope: project
+---
 # ADR-0004：SCUT 纯 CPU 覆冰类型末端选择性微调回退与 Shadow 联调治理决策
 
 - **状态**：Accepted（2026-11-25）
-- **关联文档**：`ADR-0003-ice-type-head-gating.md`、`docs/cpu_ice_type_baseline.md`、`plans/电网覆冰类型识别_纯CPU代码改进-实现计划.md`
+- **关联文档**：`ADR-0003-ice-type-head-gating.md`、`docs/cpu_ice_type_baseline.md`、`../../../plans/电网覆冰类型识别_纯CPU代码改进-实现计划.md`
 
 ## 1. 背景
 

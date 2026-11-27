@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: cpu-ice-type-baseline
+canonical: false
+scope: project
+---
 # SCUT 纯 CPU 覆冰类型四分类实验基线与消融报告
 
 > 状态：**方法闭环 + 纯 CPU 实测基线（未过 G2 门限，`pipeline.yaml` 维持 `none_rule` / 禁开自动密度折减）**  

@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: p2-smoke
+canonical: false
+scope: project
+---
 # P2 检测冒烟报告（TTPLA / CPU）
 
 > 日期：2026-10-20 ｜ 配置：`configs/train/detector_smoke.yaml`（hash `08ea3fed63a4`）

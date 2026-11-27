@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: archived
+topic: alt-plan-2
+canonical: false
+scope: project
+---
 我将系统检索 GitHub、Hugging Face、Papers with Code 等平台上与覆冰检测、降水类型识别及电网图像分析相关的开源资源，随后据此制定可落地的实现计划。
 
 以下为基于真实可查开源生态的**电网场景覆冰 / 降水类型及程度识别**完整代码项目实现计划。调研结论均来自 GitHub、Zenodo、Harvard Dataverse、Hugging Face、Papers/期刊论文中可访问的资源，避免虚构仓库。

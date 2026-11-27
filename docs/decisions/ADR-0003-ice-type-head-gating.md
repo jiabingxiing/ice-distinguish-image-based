@@ -1,3 +1,10 @@
+---
+doc_type: adr
+status: active
+topic: decision-0003
+canonical: true
+scope: project
+---
 # ADR-0003：覆冰类型头（IceTypeGradeNet）冻结，不接线
 
 - 状态：已采纳

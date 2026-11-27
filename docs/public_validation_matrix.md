@@ -1,3 +1,10 @@
+---
+doc_type: reference
+status: active
+topic: public-validation-matrix
+canonical: false
+scope: project
+---
 # 公开数据集验证矩阵
 
 > 用途：回答"哪些公开数据能验证本算法的准确度"。

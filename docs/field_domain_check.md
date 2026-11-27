@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: active
+topic: field-domain-check
+canonical: false
+scope: project
+---
 # 域差检查：质量门控在真实图像上的行为
 
 > 日期：2026-10-22 ｜ 脚本：`scripts/domain_gap_check.py` ｜ 原始数据：`artifacts/reports/domain_gap.json`

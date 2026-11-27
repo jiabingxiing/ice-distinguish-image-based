@@ -1,6 +1,17 @@
+---
+doc_type: adr
+status: active
+topic: decision-0001
+canonical: true
+scope: project
+---
 # ADR-0001：检测器不用 Ultralytics，改自建 GFL 头
 
-- 状态：已采纳
+> **⚠️ 适用范围已被修订（2026-11-27）**：本 ADR 的「生产链路不用 Ultralytics」**继续有效**；
+> 但「`src/` 出现 `import ultralytics` 直接 fail」已失效，改为 6 模块白名单。
+> 见 [ADR-0005](ADR-0005-ultralytics-optimization-phase.md)。
+
+- 状态：已采纳（交付约束），**部分被 ADR-0005 修订**（寻优期约束）
 - 日期：2026-10-19
 - 相关：§10.3、风险 R7、`tests/unit/test_license_guard.py`
 
@@ -19,7 +30,8 @@ T2 需要检测 `conductor / insulator_string / tower / reference_fitting` 四�
   依赖链为 Apache-2.0 / MIT；
 - Ultralytics 仅出现在 `scripts/prelabel.py`，用于**人工预标注**，
   产物必须 `reviewed=true` 才可入库，不产生生产权重；
-- CI 中用 `test_license_guard.py` 强制：`src/` 出现 `import ultralytics` 直接 fail。
+- CI 中用 `test_license_guard.py` 强制：**交付链路**不得 import `ultralytics`。
+  （2026-11-27 起改为 6 模块白名单，见 ADR-0005；白名单之外仍直接 fail。）
 
 ## 代价
 

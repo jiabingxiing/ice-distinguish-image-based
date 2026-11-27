@@ -1,6 +1,13 @@
+---
+doc_type: explanation
+status: active
+topic: architecture
+canonical: true
+scope: project
+---
 # 系统架构
 
-> 依据 `../plans/IMPLEMENTATION_PLAN.md` §9、§7。本文只描述**已实现**的结构与调用链。
+> 依据 `../../plans/IMPLEMENTATION_PLAN.md` §9、§7。本文只描述**已实现**的结构与调用链。
 
 ## 1. 分层
 

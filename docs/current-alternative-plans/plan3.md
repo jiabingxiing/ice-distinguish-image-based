@@ -1,3 +1,10 @@
+---
+doc_type: record
+status: archived
+topic: alt-plan-3
+canonical: false
+scope: project
+---
 # 基于图像的覆冰、降水类型及程度识别算法——代码项目实现计划
 
 
