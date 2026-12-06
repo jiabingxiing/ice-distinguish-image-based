@@ -170,10 +170,8 @@ configs/regression/   入库的回归基线：只有指标、模型目录与清�
 - 服务版本从 `grid_ice_vision.__version__` 读取，与包版本一致。
 - `SCHEMA_VERSION` 保持 `1.0.0`，响应与清单 schema 未发生破坏性变更。
 - **分支现状（2026-12-06 实测）**：
-  - `master` = `359d89d`，与 `origin/main` 完全同步（0 ahead / 0 behind）。2026-12-06 已把 v2.1 Stage 0 基础层的
-    **8 个提交**快进合入并推送：CASP 分割增强、椭圆截面等值冰厚、YOLO11n 检测/分割后端、`ignore_index` 掩码损失、
-    v2.1 Stage 2 消融报告、ADR-0005。
-  - 当前检出分支 `feat/v2.2-baseline-ice-type`，承载 v2.2 计划（真实基线、类型分类提升、工程缺口）的改动。
+  - `master` = `origin/main` = `b4f2a1a`（0 ahead / 0 behind）。2026-12-06 已把 v2.1 Stage 0 基础层与 v2.2 的 M1–M3 快进合入并推送。
+  - 当前检出分支为 `master`。v2.2 功能分支 `feat/v2.2-baseline-ice-type` 保留在 `b4f2a1a`。
   - `feat/dtl-icenet-casp-ellipse` 已完全合入 `master`，不再新增提交。
   - `feat/m0-paths-preflight` 与 `feat/v2-scut-upgrade` 两个分支已删除；其内容（`b708335`、`18d9110`）
     已被 `master` 包含。
