@@ -30,7 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--use-roi", action="store_true")
     ap.add_argument("--classical", action="store_true", help="同时抽取传统手工特征")
     ap.add_argument("--no-cnn", action="store_true", help="只抽取传统特征（不加载 CNN）")
-    ap.add_argument("--limit", type=int, default=None, help="每 split 最多处理张数（调试用）")
+    ap.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="保留兼容；正式 CNN 缓存禁止部分写入，调试请用独立 feature_dir",
+    )
     ap.add_argument("--backbone", default=None, help="覆盖配置中的 model.backbone")
     ap.add_argument(
         "--pool",
@@ -54,7 +59,28 @@ def main(argv: list[str] | None = None) -> int:
         help="背景抑制：roi_zero 把 ROI 外的区域置为均值色（v2.2 T23）",
     )
     args = ap.parse_args(argv)
+    if args.limit is not None:
+        print("[extract] 正式 CNN 特征缓存禁止部分写入（--limit）；调试请用独立 feature_dir")
+        return 1
 
+    split_tags = tuple(t.strip() for t in args.split_into.split(",")) if args.split_into else ()
+    if split_tags and (
+        len(split_tags) != 2
+        or not all(split_tags)
+        or args.pool != "cls+token_mean"
+        or not args.feature_tag
+    ):
+        print(
+            "[extract] --split-into 需要 --pool cls+token_mean、--feature-tag 与两个逗号分隔的标签"
+        )
+        return 1
+
+    if args.no_cnn and args.classical:
+        print("[extract] --no-cnn 已包含传统特征，不能再同时给 --classical")
+        return 1
+    if args.no_cnn and (args.backbone or args.pool or args.mask_mode):
+        print("[extract] --no-cnn 不能同时指定骨干、池化或背景抑制")
+        return 1
     overrides_preprocess = bool(args.backbone or args.pool or args.mask_mode)
     if overrides_preprocess and not args.feature_tag:
         print("[extract] 换骨干、换池化或开背景抑制时必须给 --feature-tag，否则会覆盖既有缓存")
@@ -82,16 +108,8 @@ def main(argv: list[str] | None = None) -> int:
         use_roi=True if args.use_roi else None,
         extract_classical=args.classical or args.no_cnn,
         extract_cnn=not args.no_cnn,
-        limit_per_split=args.limit,
     )
-    if args.split_into:
-        tags = tuple(t.strip() for t in args.split_into.split(","))
-        if len(tags) != 2 or args.pool != "cls+token_mean" or not args.feature_tag:
-            print(
-                "[extract] --split-into 需要 --pool cls+token_mean、"
-                "--feature-tag 与两个逗号分隔的标签"
-            )
-            return 1
+    if split_tags:
         data_cfg = cfg.get("data", {}) or {}
         feat_dir = Path(
             str((cfg.get("training", {}) or {}).get("feature_dir", "artifacts/features"))
@@ -103,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
             protocol=str(data_cfg.get("protocol", "monitor_holdout")),
             image_size=int(data_cfg.get("image_size", 224)),
             src_tag=args.feature_tag,
-            out_tags=(tags[0], tags[1]),  # type: ignore[arg-type]
+            out_tags=split_tags,  # type: ignore[arg-type]
         )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

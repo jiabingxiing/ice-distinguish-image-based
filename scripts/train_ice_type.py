@@ -38,11 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--pool",
         default=None,
-        choices=["gap", "cls", "token_mean"],
-        help="覆盖配置中的 model.pool；cls 与 token_mean 只适用于 ViT 类骨干",
+        choices=["gap", "cls", "token_mean", "cls+token_mean"],
+        help="覆盖配置中的 model.pool；后三种只适用于 ViT 类骨干",
     )
     ap.add_argument(
         "--feature-tag", default=None, help="特征缓存标签 data.feature_tag，区分不同骨干的缓存"
+    )
+    ap.add_argument(
+        "--mask-mode",
+        default=None,
+        choices=["none", "roi_zero"],
+        help="背景抑制 data.mask_mode；只影响缺缓存时的抽取与模型元数据",
     )
     ap.add_argument(
         "--drop-lowest",
@@ -65,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.setdefault("model", {})["pool"] = args.pool
     if args.feature_tag is not None:
         cfg.setdefault("data", {})["feature_tag"] = args.feature_tag
+    if args.mask_mode:
+        cfg.setdefault("data", {})["mask_mode"] = args.mask_mode
     if args.drop_lowest:
         cfg.setdefault("training", {})["drop_lowest"] = {
             "csv": args.drop_lowest,
@@ -80,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
             cfg.setdefault("data", {})["view_mode"] = "dual"
     if args.view_mode:
         cfg.setdefault("data", {})["view_mode"] = args.view_mode
+        if args.view_mode in ("roi", "dual"):
+            cfg.setdefault("data", {})["use_roi"] = True
     if args.oversample:
         cfg.setdefault("classifier", {})["oversample_train"] = True
     if args.version:

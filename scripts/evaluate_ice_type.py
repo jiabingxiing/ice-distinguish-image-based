@@ -62,7 +62,7 @@ from grid_ice_vision.features.ice_type.quality import (
 from grid_ice_vision.training.checkpoint import load_into
 from grid_ice_vision.training.ice_type.feature_extractor import (
     configure_cpu_threads,
-    load_feature_cache,
+    load_feature_cache_with_manifest,
 )
 
 
@@ -140,6 +140,7 @@ def _eval_from_cache_or_model(
 
     view_mode = str(mcfg.get("view_mode", data_cfg.get("view_mode", "full")))
     size = int(mcfg.get("image_size", data_cfg.get("image_size", 224)))
+    mask_mode = str(mcfg.get("mask_mode", data_cfg.get("mask_mode", "none")))
     use_roi = view_mode in ("roi", "dual")
     tag = str(mcfg.get("feature_tag", "") or "")
     prefix = f"scut_{protocol}_{size}" + ("_roi" if use_roi else "") + (f"_{tag}" if tag else "")
@@ -161,7 +162,20 @@ def _eval_from_cache_or_model(
         adapter = SklearnClassifierAdapter(std_scaler, clf)
 
         if cache_path.exists():
-            c = load_feature_cache(cache_path)
+            c = load_feature_cache_with_manifest(
+                cache_path,
+                manifest_path=manifest_path,
+                protocol=protocol,
+                split=split,
+                expected_meta={
+                    "backbone": str(mcfg.get("backbone", "mobilenetv3_small_100")),
+                    "pool": str(mcfg.get("pool", "gap")),
+                    "feature_tag": tag,
+                    "mask_mode": mask_mode,
+                    "roi_enabled": use_roi,
+                },
+                require_x_full=False,
+            )
             if stage == "p1_classical" and "X_classical" in c:
                 X = np.asarray(c["X_classical"], dtype=np.float32)
             elif stage == "p2_frozen" and "X_full" in c:
@@ -191,7 +205,7 @@ def _eval_from_cache_or_model(
     # 直接前向（P3 微调或无缓存时）
     roi_map = (
         load_monitor_roi_table(str(data_cfg.get("roi_csv", "configs/data/monitor_roi_v1.csv")))
-        if use_roi
+        if use_roi or mask_mode == "roi_zero"
         else {}
     )
     vm: ViewMode = view_mode if view_mode in ("full", "roi", "dual") else "full"  # type: ignore[assignment]
@@ -202,6 +216,7 @@ def _eval_from_cache_or_model(
         roi_size=int(mcfg.get("roi_size", 224)),
         view_mode=vm,
         roi_map=roi_map,
+        mask_mode=mask_mode,  # type: ignore[arg-type]
         train=False,
         exclude_noise_candidates=exclude_noise,
         return_bgr=True,
@@ -238,7 +253,10 @@ def _eval_from_cache_or_model(
                 y_all.append(batch["label"].numpy().astype(np.int64))
                 for ib, bgr in enumerate(batch["image_bgr"]):
                     r_bgr = batch["roi_bgr"][ib] if "roi_bgr" in batch else None
-                    q_all.append(evaluate_ice_type_quality(bgr, q_th, r_bgr).q_image)
+                    q_bgr = (
+                        batch["quality_bgr"][ib] if "quality_bgr" in batch else bgr
+                    )
+                    q_all.append(evaluate_ice_type_quality(q_bgr, q_th, r_bgr).q_image)
                 bureaus.extend(batch["bureau"])
                 monitors.extend(batch["monitor_id"])
                 years.extend(batch["year"])
@@ -275,6 +293,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--model-dir", default=None)
     ap.add_argument("--out", default=None)
     ap.add_argument("--render-gallery", action="store_true")
+    ap.add_argument(
+        "--no-track",
+        action="store_true",
+        help="不改写 artifacts/current_metrics.json。实验模型必须加："
+        "该文件只跟踪当前产品模型，供 e2e 回归比对",
+    )
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -365,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         + f" | 逐图={agg['image']['macro_f1']:.4f}"
     )
-    if args.split == "test":
+    if args.split == "test" and not args.no_track:
         current_path = update_current_metrics(
             metrics, sha256_file(_manifest_path(cfg, args.protocol))
         )

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
 
 from grid_ice_vision.common.constants import ICE_TYPE_FOUR_CLASSES
 from grid_ice_vision.common.schemas import IceType
+from grid_ice_vision.data.manifest import ManifestRecord
+from grid_ice_vision.data.transforms.common import load_image
 from grid_ice_vision.evaluation.ice_type import analyze_confusion_matrix, compute_ice_type_metrics
 from grid_ice_vision.features.ice_type.backbone import IceTypeBackbone
 from grid_ice_vision.features.ice_type.calibrate import (
@@ -18,6 +22,7 @@ from grid_ice_vision.features.ice_type.calibrate import (
 )
 from grid_ice_vision.features.ice_type.classifier import IceTypeLinearHead
 from grid_ice_vision.features.ice_type.infer import IceTypeInferConfig, IceTypeInferencer
+from grid_ice_vision.features.ice_type.roi import NormalizedRoi
 
 
 def test_temperature_scaler_reduces_nll_and_preserves_argmax() -> None:
@@ -98,6 +103,46 @@ def test_inferencer_end_to_end_and_icing_result_serialization() -> None:
     icing = pred.to_icing_result()
     assert icing.ice_type is IceType.UNKNOWN
     assert icing.requires_review is True
+
+
+def test_inferencer_roi_zero_masks_only_model_input(tmp_path: Path) -> None:
+    from grid_ice_vision.data.datasets.ice_type import IceTypeDataset
+    from grid_ice_vision.data.transforms.common import imwrite_unicode
+
+    image = np.random.default_rng(9).integers(40, 210, (96, 128, 3), dtype=np.uint8)
+    roi = NormalizedRoi(monitor_id="SYN", x1=0.5, y1=0.5, x2=0.75, y2=0.75)
+    record = ManifestRecord(
+        image_id="synthetic",
+        path="unused.png",
+        site_id="SYN",
+        camera_id="SYN",
+        weather_event_id="SYN",
+        timestamp="synthetic",
+        labels={"ice_type": "rime"},
+    )
+    path = tmp_path / "unused.png"
+    assert imwrite_unicode(path, image)
+    ds = IceTypeDataset(
+        [record],
+        root=tmp_path,
+        image_size=64,
+        view_mode="full",
+        roi_map={"SYN": roi},
+        mask_mode="roi_zero",
+    )
+    expected = ds[0]["image"].numpy()
+
+    def logits_fn(x: np.ndarray, _roi: np.ndarray | None) -> np.ndarray:
+        np.testing.assert_allclose(x[0], expected, atol=1e-6)
+        return np.zeros((1, 4), dtype=np.float64)
+
+    cfg = IceTypeInferConfig(
+        image_size=64,
+        mask_mode="roi_zero",
+        rejection_thresholds=RejectionThresholds(tau_q=0.0, tau_p=0.0, tau_m=0.0),
+    )
+    inf = IceTypeInferencer(logits_fn=logits_fn, cfg=cfg)
+    inf.predict(load_image(path), roi=roi)
 
 
 def test_evaluation_metrics_and_confusion_matrix() -> None:

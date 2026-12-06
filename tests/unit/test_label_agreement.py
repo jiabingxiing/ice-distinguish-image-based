@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scripts.audit_label_noise import confidence_by_split
 from scripts.label_agreement import (
     between_reviewers,
     encode_labels,
@@ -11,6 +12,7 @@ from scripts.label_agreement import (
 )
 
 from grid_ice_vision.evaluation.label_agreement import (
+    NONE_LABEL,
     UNCERTAIN,
     agreement_report,
     cohen_kappa,
@@ -105,6 +107,30 @@ def test_clean_labels_get_higher_confidence_than_flipped_labels() -> None:
     assert ((clean_conf >= 0) & (clean_conf <= 1)).all()
 
 
+def test_train_confidence_is_invariant_to_eval_label_flips() -> None:
+    n_per_class = 40
+    centers = np.eye(4, dtype=np.float32) * 6.0
+    y = np.repeat(np.arange(4), n_per_class)
+    X = centers[y] + np.random.default_rng(0).normal(0.0, 0.5, (len(y), 4)).astype(np.float32)
+    groups = np.tile(np.arange(8), len(y) // 8)
+    rng = np.random.default_rng(3)
+    rng.shuffle(groups)
+    split_of = np.array(["train", "val", "test"])[np.arange(len(y)) % 3]
+    train = split_of == "train"
+    baseline, _, fold = confidence_by_split(
+        X, y, groups, split_of, n_splits=5, n_classes=4
+    )
+    changed = y.copy()
+    changed[~train] = (changed[~train] + 1) % 4
+    after, _, after_fold = confidence_by_split(
+        X, changed, groups, split_of, n_splits=5, n_classes=4
+    )
+    np.testing.assert_allclose(after[train], baseline[train])
+    np.testing.assert_array_equal(after_fold[train], fold[train])
+    assert (fold[~train] == -1).all()
+    assert np.isfinite(after).all()
+
+
 def test_self_confidence_never_leaks_a_group_across_folds() -> None:
     X, y, groups = _clustered()
     _conf, _pred, folds = out_of_fold_self_confidence(X, y, groups)
@@ -146,3 +172,12 @@ def test_review_csv_helpers(tmp_path) -> None:
             "cohen_kappa": 1.0,
         }
     }
+
+
+def test_between_reviewers_excludes_none_answers() -> None:
+    got = between_reviewers(
+        ["a", "b", "c", "a", "b", "c"],
+        ["e1", "e1", "e1", "e2", "e2", "e2"],
+        np.array([0, NONE_LABEL, UNCERTAIN, 0, 1, 1]),
+    )
+    assert got == {"e1|e2": {"n_common": 3, "n_compared": 1, "agreement": 1.0, "cohen_kappa": 0.0}}

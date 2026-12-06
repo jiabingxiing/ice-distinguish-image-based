@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -34,6 +35,9 @@ from grid_ice_vision.training.ice_type.train_svm import (
     train_cached_classifier,
 )
 
+LOGISTIC_TARGETS: frozenset[str] = frozenset({"line_icing", "insulator_icing"})
+CLASSIFIER_CHOICES: tuple[str, ...] = ("svm_rbf", "svm_linear", "logistic")
+
 
 def _under_proj(p: str) -> Path:
     path = Path(p)
@@ -49,6 +53,20 @@ def per_class_recall(pred: np.ndarray, y: np.ndarray, n_classes: int) -> list[fl
     return out
 
 
+def validate_class_coverage(y: dict[str, np.ndarray], classes: tuple[str, ...]) -> None:
+    """类别编号必须落在词表内；类别有缺口时不能用压缩后的分类器列。"""
+    expected = set(range(len(classes)))
+    for split, labels in y.items():
+        invalid = sorted(set(np.unique(labels).tolist()) - expected)
+        if invalid:
+            raise ValueError(f"{split} 的形状类别编号越界: {invalid}")
+    seen = {int(c) for labels in y.values() for c in np.unique(labels).tolist()}
+    missing = sorted(expected - seen)
+    if missing:
+        names = [classes[c] for c in missing]
+        raise ValueError(f"形状目标类别编号有缺口，缺少类别: {names}")
+
+
 def evaluate_target(
     X: dict[str, np.ndarray],
     y: dict[str, np.ndarray],
@@ -56,6 +74,7 @@ def evaluate_target(
     tcfg: ClassifierTrainConfig,
 ) -> dict[str, Any]:
     """在 train 上拟合、val 上选 C、test 上评估，并给出多数类基线。"""
+    validate_class_coverage(y, classes)
     k = len(classes)
     res = train_cached_classifier(X["train"], y["train"], X["val"], y["val"], cfg=tcfg, n_classes=k)
     adapter = SklearnClassifierAdapter(res["scaler"], res["classifier"])
@@ -88,7 +107,10 @@ def main(argv: list[str] | None = None) -> int:
         "--protocol", default="monitor_holdout", choices=["monitor_holdout", "temporal_holdout"]
     )
     ap.add_argument(
-        "--classifier", default="svm_rbf", choices=["svm_rbf", "svm_linear", "logistic"]
+        "--classifier",
+        default="per_target",
+        choices=[*CLASSIFIER_CHOICES, "per_target"],
+        help="缺省按目标选择：有无覆冰用 logistic，其余用 svm_rbf；显式值仅作诊断覆盖",
     )
     ap.add_argument(
         "--c-grid",
@@ -105,7 +127,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
-    configure_cpu_threads(int((cfg.get("training", {}) or {}).get("cpu_threads", 8)))
+    threads = int((cfg.get("training", {}) or {}).get("cpu_threads", 8))
+    if threads <= 0:
+        raise ValueError("training.cpu_threads 必须为正整数")
+    configure_cpu_threads(threads)
     data_cfg = cfg.get("data", {}) or {}
     tr_cfg = cfg.get("training", {}) or {}
     protocol = args.protocol
@@ -117,12 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     feat_dir = _under_proj(str(tr_cfg.get("feature_dir", "artifacts/features")))
 
     base_cfg = ClassifierTrainConfig.from_config(cfg)
-    tcfg = dataclasses.replace(
-        base_cfg,
-        classifier_type=args.classifier,  # type: ignore[arg-type]
-        c_grid=(
-            tuple(float(v) for v in args.c_grid.split(",")) if args.c_grid else base_cfg.c_grid
-        ),
+    c_grid = (
+        tuple(float(v) for v in args.c_grid.split(",")) if args.c_grid else base_cfg.c_grid
     )
 
     assert_no_leakage(load_manifest(manifest_path))
@@ -137,34 +158,49 @@ def main(argv: list[str] | None = None) -> int:
     recs = {sp: feats[sp]["records"] for sp in SPLITS}
 
     results: dict[str, Any] = {}
-    for target, classes in SHAPE_TARGETS.items():
-        t0 = time.perf_counter()
-        y_all = {
-            sp: np.asarray([shape_target_label(r, target) for r in recs[sp]], dtype=np.int64)
-            for sp in SPLITS
-        }
-        keep = {sp: y_all[sp] != NOT_APPLICABLE for sp in SPLITS}
-        Xk = {sp: X[sp][keep[sp]] for sp in SPLITS}
-        yk = {sp: y_all[sp][keep[sp]] for sp in SPLITS}
-        entry: dict[str, Any] = {
-            "classes": list(classes),
-            "not_applicable": {sp: int((~keep[sp]).sum()) for sp in SPLITS},
-        }
-        seen = {int(c) for sp in SPLITS for c in np.unique(yk[sp]).tolist()}
-        in_train = {int(c) for c in np.unique(yk["train"]).tolist()}
-        entry["classes_without_samples"] = [
-            classes[c] for c in range(len(classes)) if c not in seen
-        ]
-        if len(seen) < 2:
-            entry["skipped"] = "只有一个类别有样本"
-        elif seen - in_train:
-            entry["skipped"] = (
-                f"类别只在 val 或 test 出现: {[classes[c] for c in sorted(seen - in_train)]}"
+    with threadpool_limits(limits=threads):
+        for target, classes in SHAPE_TARGETS.items():
+            t0 = time.perf_counter()
+            classifier = (
+                args.classifier
+                if args.classifier != "per_target"
+                else "logistic"
+                if target in LOGISTIC_TARGETS
+                else "svm_rbf"
             )
-        else:
-            entry.update(evaluate_target(Xk, yk, classes, tcfg))
-        entry["elapsed_s"] = round(time.perf_counter() - t0, 1)
-        results[target] = entry
+            tcfg = dataclasses.replace(
+                base_cfg,
+                classifier_type=classifier,  # type: ignore[arg-type]
+                c_grid=c_grid,
+            )
+            y_all = {
+                sp: np.asarray([shape_target_label(r, target) for r in recs[sp]], dtype=np.int64)
+                for sp in SPLITS
+            }
+            keep = {sp: y_all[sp] != NOT_APPLICABLE for sp in SPLITS}
+            Xk = {sp: X[sp][keep[sp]] for sp in SPLITS}
+            yk = {sp: y_all[sp][keep[sp]] for sp in SPLITS}
+            validate_class_coverage(yk, classes)
+            entry: dict[str, Any] = {
+                "classes": list(classes),
+                "classifier": classifier,
+                "not_applicable": {sp: int((~keep[sp]).sum()) for sp in SPLITS},
+            }
+            seen = {int(c) for sp in SPLITS for c in np.unique(yk[sp]).tolist()}
+            in_train = {int(c) for c in np.unique(yk["train"]).tolist()}
+            entry["classes_without_samples"] = [
+                classes[c] for c in range(len(classes)) if c not in seen
+            ]
+            if len(seen) < 2:
+                entry["skipped"] = "只有一个类别有样本"
+            elif seen - in_train:
+                entry["skipped"] = (
+                    f"类别只在 val 或 test 出现: {[classes[c] for c in sorted(seen - in_train)]}"
+                )
+            else:
+                entry.update(evaluate_target(Xk, yk, classes, tcfg))
+            entry["elapsed_s"] = round(time.perf_counter() - t0, 1)
+            results[target] = entry
 
     stem = f"shape_targets_{protocol}_{args.classifier}"
     out_path = (
@@ -183,7 +219,7 @@ def main(argv: list[str] | None = None) -> int:
                 "feature_tag": args.feature_tag,
                 "image_size": size,
                 "classifier": args.classifier,
-                "c_grid": list(tcfg.c_grid),
+                "c_grid": list(c_grid),
                 "n_features": {sp: [int(v) for v in X[sp].shape] for sp in SPLITS},
                 "results": results,
             },
@@ -193,10 +229,10 @@ def main(argv: list[str] | None = None) -> int:
         encoding="utf-8",
     )
 
-    print(f"\n[shape] 协议 {protocol} | 分类头 {args.classifier} | C 网格 {list(tcfg.c_grid)}")
+    print(f"\n[shape] 协议 {protocol} | 分类头 {args.classifier} | C 网格 {list(c_grid)}")
     print(
         f"{'目标':<20}{'n_test':>7}{'Macro-F1':>11}{'BAcc':>8}{'Acc':>8}"
-        "   | 多数类  MF1     BAcc    Acc"
+        "   | 分类头   多数类 MF1   BAcc    Acc"
     )
     for target, e in results.items():
         if "skipped" in e:
@@ -204,8 +240,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         print(
             f"{target:<20}{e['n']['test']:>7}{e['test_macro_f1']:>11.4f}"
-            f"{e['test_balanced_accuracy']:>8.4f}{e['test_accuracy']:>8.4f}   | "
-            f"{e['majority_class']:<10}{e['majority_macro_f1']:.4f}  "
+            f"{e['test_balanced_accuracy']:>8.4f}{e['test_accuracy']:>8.4f}"
+            f" | {e['classifier']:<10}"
+            f"{e['majority_macro_f1']:.4f}  "
             f"{e['majority_balanced_accuracy']:.4f}  {e['majority_accuracy']:.4f}"
         )
     print(f"[shape] 写出 {out_path}")

@@ -119,6 +119,9 @@ def test_prelabel_stratified_select_and_four_class_ignore_ring() -> None:
     picked = stratified_select_test(recs, n_target=20, seed=42)
     assert len(picked) == 20
     assert all(r.split == "test" and not r.labels.get("noise_candidate") for r in picked)
+    # 排除 1 张噪声图后，test 池为 19 张 rime、20 张 glaze
+    assert sum(r.labels["ice_type"] == "rime" for r in picked) == 10
+    assert sum(r.labels["ice_type"] == "glaze" for r in picked) == 10
 
     img = np.full((60, 80, 3), 50, dtype=np.uint8)
     fg = np.zeros((60, 80), dtype=bool)

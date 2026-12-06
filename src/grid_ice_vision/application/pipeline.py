@@ -22,7 +22,7 @@ from grid_ice_vision.application.decision import (
     classify_level,
     requires_review,
 )
-from grid_ice_vision.application.evidence import draw_heatmap, draw_mask_overlay
+from grid_ice_vision.application.evidence import annotate_result, draw_heatmap, draw_mask_overlay
 from grid_ice_vision.application.temporal import EKFConfig, ThicknessEKF
 from grid_ice_vision.common.config import config_hash, get
 from grid_ice_vision.common.logging import get_logger
@@ -335,6 +335,7 @@ class InferencePipeline:
         baseline_mask: np.ndarray | None = None,
         baseline_iou: float | None = None,
         baseline_corr: float | None = None,
+        attachments: dict[str, Any] | None = None,
     ) -> InferenceResult:
         """执行 T0–T5 全链路。
 
@@ -344,6 +345,8 @@ class InferencePipeline:
             真实间隔（南网 1–6 h）推进，消除原固定 15 min 造成的增长率失真。
         baseline_mask : 同 `monitorId`、已配准的无冰基准掩码（0..3）。给出时才能算 `Pa`。
         baseline_iou / baseline_corr : 基准匹配的 IoU 与 ECC 相关系数，用于审计。
+        attachments : 给出时写入 `annotated`（BGR 标注图，`annotate_result` 的产物）。
+            主站接口用它回传标注图，避免服务层反解掩码。
         """
         t_start = time.perf_counter()
         calib = calib or CalibInput()
@@ -354,7 +357,9 @@ class InferencePipeline:
 
         # 降级路径 1：图像不可用 → 终止推理，下游一律不给结论
         if quality.status is QualityStatus.UNUSABLE:
-            return self._degraded_result(image_id, source, quality, t_start)
+            result = self._degraded_result(image_id, source, quality, t_start)
+            _attach_annotated(attachments, image, result)
+            return result
 
         met = _met_tensor(source)
         t_amb = source.weather_sensor.t_amb_c if source and source.weather_sensor else None
@@ -366,7 +371,7 @@ class InferencePipeline:
         primary = _pick_primary(assets)
         if primary is None:
             # 降级路径 2：无资产 → 只出天气结论
-            return self._build_result(
+            result = self._build_result(
                 image_id=image_id,
                 source=source,
                 quality=quality,
@@ -377,6 +382,8 @@ class InferencePipeline:
                 evidence={},
                 t_start=t_start,
             )
+            _attach_annotated(attachments, image, result)
+            return result
 
         seg = self.seg.predict(
             image, primary.bbox, is_insulator=primary.cls is AssetClass.INSULATOR_STRING
@@ -457,7 +464,7 @@ class InferencePipeline:
             mask_rle=seg.mask_rle(),
         )
 
-        return self._build_result(
+        result = self._build_result(
             image_id=image_id,
             source=source,
             quality=quality,
@@ -468,6 +475,8 @@ class InferencePipeline:
             evidence=evidence,
             t_start=t_start,
         )
+        _attach_annotated(attachments, image, result, seg.mask, seg.roi_bbox)
+        return result
 
     # ------------------------------------------------------------------ 内部
     def _severity(
@@ -710,6 +719,25 @@ class InferencePipeline:
                 rule_version=self.alarm_rules.version,
             ),
         )
+
+
+def _attach_annotated(
+    attachments: dict[str, Any] | None,
+    image: np.ndarray,
+    result: InferenceResult,
+    mask: np.ndarray | None = None,
+    roi_bbox: tuple[int, int, int, int] | None = None,
+) -> None:
+    if attachments is not None:
+        attachments["annotation_status"] = "failed"
+        try:
+            attachments["annotated"] = annotate_result(
+                image, result.assets, result.icing, result.severity, mask, roi_bbox
+            )
+        except Exception as exc:
+            log.error("标注图生成失败：%s", type(exc).__name__)
+        else:
+            attachments["annotation_status"] = "ok"
 
 
 def _null_severity(quality: QualityInfo) -> SeverityResult:

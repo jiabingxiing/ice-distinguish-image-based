@@ -36,7 +36,7 @@ from grid_ice_vision.features.ice_type.quality import (
     IceTypeQualityThresholds,
     evaluate_ice_type_quality,
 )
-from grid_ice_vision.training.engine import EarlyStopper
+from grid_ice_vision.training.engine import EarlyStopper, build_train_loader
 from grid_ice_vision.training.ice_type.feature_extractor import configure_cpu_threads
 
 
@@ -179,8 +179,14 @@ def run_finetune(
     if len(ds_tr) == 0 or len(ds_va) == 0:
         raise ValueError("训练集或验证集为空")
 
-    dl_tr = DataLoader(
-        ds_tr, batch_size=fcfg.batch_size, shuffle=True, num_workers=0, collate_fn=collate
+    dl_tr = build_train_loader(
+        ds_tr.records,
+        ds_tr,
+        cfg,
+        batch_size=fcfg.batch_size,
+        num_workers=0,
+        collate_fn=collate,
+        seed=fcfg.random_seed,
     )
     dl_va = DataLoader(
         ds_va, batch_size=max(fcfg.batch_size, 16), shuffle=False, num_workers=0, collate_fn=collate

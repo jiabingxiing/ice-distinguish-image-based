@@ -213,3 +213,6 @@ def test_roi_zero_mask_feeds_model_but_not_quality(tmp_path: Path) -> None:
         no_roi["image"], IceTypeDataset([_roi_record("b", p2, "M002")], **kw)[0]["image"]
     )
     assert "quality_bgr" not in no_roi
+    mixed_batch = collate([masked, no_roi])
+    np.testing.assert_array_equal(mixed_batch["quality_bgr"][0], masked["quality_bgr"])
+    np.testing.assert_array_equal(mixed_batch["quality_bgr"][1], no_roi["image_bgr"])

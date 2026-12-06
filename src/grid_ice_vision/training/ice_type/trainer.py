@@ -10,10 +10,12 @@ from typing import Any, Literal
 import joblib
 import numpy as np
 import yaml
+from threadpoolctl import threadpool_limits
 
 from grid_ice_vision.common import paths
 from grid_ice_vision.common.config import configure_hf_mirror, configure_torch_cache
 from grid_ice_vision.common.constants import ICE_TYPE_FOUR_CLASSES
+from grid_ice_vision.data.manifest import assert_no_leakage, load_manifest, sha256_file
 from grid_ice_vision.features.ice_type.backbone import IceTypeBackbone
 from grid_ice_vision.features.ice_type.calibrate import (
     MultiClassTemperatureScaler,
@@ -34,7 +36,7 @@ from grid_ice_vision.training.checkpoint import load_into
 from grid_ice_vision.training.ice_type.feature_extractor import (
     cache_stem,
     extract_and_cache_features,
-    load_feature_cache,
+    load_feature_cache_with_manifest,
 )
 from grid_ice_vision.training.ice_type.finetune import run_finetune
 from grid_ice_vision.training.ice_type.train_svm import (
@@ -77,22 +79,39 @@ def keep_rows_excluding_lowest(
 ) -> tuple[np.ndarray, int]:
     """噪声鲁棒训练（v2.2 T24）：按审计表剔除训练行，返回 (保留掩码, 剔除行数)。
 
-    只看审计表里 `split == train` 的行，剔除其中自置信度最低的 `ratio` 比例；val 与 test 不受影响。
-    审计表必须覆盖全部训练图，否则报错：缺行的图无从判断，不能默认保留。
+    只看当前训练集的审计行；额外 train 行、缺行、重复行或非有限置信度都报错。
+    比例按当前训练行数计算，val 与 test 不参与排名。
     """
     if not 0.0 <= ratio < 1.0:
         raise ValueError(f"剔除比例必须在 [0, 1) 内，得到 {ratio}")
+    current_ids = [str(v) for v in train_image_ids]
+    if len(current_ids) != len(set(current_ids)):
+        raise ValueError("当前训练集存在重复 image_id，不能按审计表剔除")
+    current = set(current_ids)
     with Path(audit_csv).open("r", encoding="utf-8", newline="") as f:
         rows = [r for r in csv.DictReader(f) if r["split"] == "train"]
-    confidence = {str(r["image_id"]): float(r["self_confidence"]) for r in rows}
-    missing = [i for i in train_image_ids if i not in confidence]
+    confidence: dict[str, float] = {}
+    for row in rows:
+        image_id = str(row["image_id"])
+        if image_id not in current:
+            raise ValueError(
+                f"审计表含 {len(rows)} 条 train 行，但部分不属于当前训练集；"
+                "请对同一协议与划分重跑 scripts/audit_label_noise.py"
+            )
+        if image_id in confidence:
+            raise ValueError(f"审计表存在重复训练图: {image_id}")
+        value = float(row["self_confidence"])
+        if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(f"审计表 self_confidence 必须在 [0, 1] 内: {image_id}")
+        confidence[image_id] = value
+    missing = [i for i in current_ids if i not in confidence]
     if missing:
         raise ValueError(
             f"审计表缺 {len(missing)} 张训练图，先对同一协议重跑 scripts/audit_label_noise.py"
         )
-    ranked = sorted(rows, key=lambda r: float(r["self_confidence"]))
-    drop_ids = {str(r["image_id"]) for r in ranked[: int(len(ranked) * ratio)]}
-    keep = np.asarray([i not in drop_ids for i in train_image_ids], dtype=bool)
+    ranked = sorted(current_ids, key=lambda image_id: confidence[image_id])
+    drop_ids = set(ranked[: int(len(ranked) * ratio)])
+    keep = np.asarray([i not in drop_ids for i in current_ids], dtype=bool)
     return keep, int((~keep).sum())
 
 
@@ -135,14 +154,41 @@ def run_training(
 
     use_roi = bool(data_cfg.get("use_roi", False))
     view_mode = str(data_cfg.get("view_mode", "dual" if use_roi else "full"))
+    if use_roi and view_mode not in ("roi", "dual"):
+        raise ValueError("use_roi=true 时 view_mode 必须是 roi 或 dual")
+    if not use_roi and view_mode in ("roi", "dual"):
+        raise ValueError("view_mode 为 roi/dual 时必须同时开启 use_roi")
     prefix = _cache_prefix(cfg, use_roi=use_roi)
+    manifest_key = (
+        "temporal_manifest"
+        if str(data_cfg.get("protocol", "")) == "temporal_holdout"
+        else "manifest"
+    )
+    manifest_path = Path(str(data_cfg.get(manifest_key, "data/manifests/scut_ice_type_v1.jsonl")))
+    if not manifest_path.is_absolute():
+        manifest_path = paths.PROJ / manifest_path
+    assert_no_leakage(load_manifest(manifest_path))
     tr_npz = feat_dir / f"{prefix}_train_features.npz"
     va_npz = feat_dir / f"{prefix}_val_features.npz"
 
     use_classical = stage == "p1_classical"
+    expected_meta = {
+        "pool": str(model_cfg.get("pool", "gap")),
+        "feature_tag": str(data_cfg.get("feature_tag", "") or ""),
+        "mask_mode": str(data_cfg.get("mask_mode", "none")),
+        "roi_enabled": use_roi,
+    }
+    if not use_classical:
+        expected_meta["backbone"] = str(model_cfg.get("backbone", "mobilenetv3_small_100"))
     need_extract = not (tr_npz.exists() and va_npz.exists())
     if not need_extract and use_classical:
-        c_tr = load_feature_cache(tr_npz)
+        c_tr = load_feature_cache_with_manifest(
+            tr_npz,
+            manifest_path=manifest_path,
+            protocol=str(data_cfg.get("protocol", "monitor_holdout")),
+            split="train",
+            require_x_full=False,
+        )
         need_extract = "X_classical" not in c_tr
 
     if need_extract:
@@ -155,8 +201,20 @@ def run_training(
             root=root,
         )
 
-    c_tr = load_feature_cache(tr_npz)
-    c_va = load_feature_cache(va_npz)
+    c_tr = load_feature_cache_with_manifest(
+        tr_npz,
+        manifest_path=manifest_path,
+        protocol=str(data_cfg.get("protocol", "monitor_holdout")),
+        split="train",
+        expected_meta=expected_meta,
+    )
+    c_va = load_feature_cache_with_manifest(
+        va_npz,
+        manifest_path=manifest_path,
+        protocol=str(data_cfg.get("protocol", "monitor_holdout")),
+        split="val",
+        expected_meta=expected_meta,
+    )
     X_tr = _feature_matrix(c_tr, view_mode, use_classical)
     X_va = _feature_matrix(c_va, view_mode, use_classical)
     y_tr = np.asarray(c_tr["y"], dtype=np.int64)
@@ -164,15 +222,32 @@ def run_training(
     q_va = np.asarray(c_va["quality_scores"], dtype=np.float32)
 
     dropped = 0
+    drop_meta: dict[str, Any] = {}
     drop_cfg = tr_cfg.get("drop_lowest") or {}
     if drop_cfg:
         audit = Path(str(drop_cfg["csv"]))
+        audit = audit if audit.is_absolute() else paths.PROJ / audit
         keep, dropped = keep_rows_excluding_lowest(
-            audit if audit.is_absolute() else paths.PROJ / audit,
+            audit,
             float(drop_cfg["ratio"]),
             [str(v) for v in c_tr["image_ids"].tolist()],
         )
         X_tr, y_tr = X_tr[keep], y_tr[keep]
+        missing_classes = [
+            ICE_TYPE_FOUR_CLASSES[c]
+            for c in range(len(ICE_TYPE_FOUR_CLASSES))
+            if not np.any(y_tr == c)
+        ]
+        if missing_classes:
+            raise ValueError(f"drop_lowest 后训练集缺少类别: {missing_classes}；请降低剔除比例")
+        drop_meta = {
+            "drop_lowest": True,
+            "drop_lowest_csv_sha256": sha256_file(audit),
+            "drop_lowest_protocol": str(data_cfg.get("protocol", "monitor_holdout")),
+            "drop_ratio": float(drop_cfg["ratio"]),
+            "dropped_train_rows": dropped,
+            "n_train_rows_before_drop": len(y_tr) + dropped,
+        }
 
     tcfg = ClassifierTrainConfig.from_config(cfg)
     meta = {
@@ -189,19 +264,27 @@ def run_training(
         "protocol": str(data_cfg.get("protocol", "monitor_holdout")),
         "pool": str(model_cfg.get("pool", "gap")),
         "feature_tag": str(data_cfg.get("feature_tag", "") or ""),
+        "mask_mode": str(data_cfg.get("mask_mode", "none")),
+        "roi_csv": str(data_cfg.get("roi_csv", "configs/data/monitor_roi_v1.csv")),
+        "manifest_sha256": sha256_file(manifest_path),
         "dropped_train_rows": dropped,
+        **drop_meta,
         "version": version,
     }
-    res = train_cached_classifier(
-        X_tr,
-        y_tr,
-        X_va,
-        y_va,
-        cfg=tcfg,
-        val_quality_scores=q_va,
-        out_dir=target_dir,
-        extra_meta=meta,
-    )
+    threads = int(tr_cfg.get("cpu_threads", 8))
+    if threads < 1:
+        raise ValueError("training.cpu_threads 必须大于 0")
+    with threadpool_limits(limits=threads):
+        res = train_cached_classifier(
+            X_tr,
+            y_tr,
+            X_va,
+            y_va,
+            cfg=tcfg,
+            val_quality_scores=q_va,
+            out_dir=target_dir,
+            extra_meta=meta,
+        )
     return {
         "stage": stage,
         "out_dir": str(target_dir),
@@ -240,6 +323,7 @@ def load_ice_type_inferencer(
         roi_size=int(mcfg.get("roi_size", 224)),
         pad_value=int(mcfg.get("pad_value", 114)),
         view_mode=str(mcfg.get("view_mode", "full")),  # type: ignore[arg-type]
+        mask_mode=str(mcfg.get("mask_mode", "none")),  # type: ignore[arg-type]
         model_name=str(mcfg.get("backbone", "mobilenetv3_small_100")),
         model_version=str(mcfg.get("version", md.name)),
         quality_thresholds=IceTypeQualityThresholds(tau_q=rej_th.tau_q),
@@ -278,6 +362,8 @@ def load_ice_type_inferencer(
     if not clf_path.exists():
         clf_path = md / "svm_classifier.joblib"
     clf = joblib.load(clf_path)
+    if [int(c) for c in clf.classes_] != list(range(len(ICE_TYPE_FOUR_CLASSES))):
+        raise ValueError(f"分类器类别与固定四类顺序不一致: {clf.classes_}")
     adapter = SklearnClassifierAdapter(std_scaler, clf)
     inferencer = IceTypeInferencer(
         backbone=backbone,
@@ -334,6 +420,8 @@ def build_exportable_torch_model(
     if not clf_path.exists():
         clf_path = md / "svm_classifier.joblib"
     clf = joblib.load(clf_path)
+    if [int(c) for c in clf.classes_] != list(range(len(ICE_TYPE_FOUR_CLASSES))):
+        raise ValueError(f"分类器类别与固定四类顺序不一致: {clf.classes_}")
     torch_head = export_torch_head(std_scaler, clf)
     wrapper = IceTypeTorchModel(backbone, torch_head, view_mode=vm, temperature=temperature)
     wrapper.eval()

@@ -30,12 +30,17 @@ from grid_ice_vision.common.config import load_config
 from grid_ice_vision.data.manifest import load_manifest
 from grid_ice_vision.data.shape_targets import SHAPE_TARGETS, shape_target_label
 from grid_ice_vision.evaluation.label_agreement import (
+    NONE_LABEL,
     UNCERTAIN,
     agreement_report,
     cohen_kappa,
 )
 
-UNCERTAIN_WORDS: frozenset[str] = frozenset({"uncertain", "unsure", "na", "n/a"})
+UNCERTAIN_WORDS: frozenset[str] = frozenset(
+    {"uncertain", "unsure", "not_in_frame", "not_applicable", "na", "n/a"}
+)
+"""不计入 κ 的答案：专家拿不准，或部件不在画面里。"""
+NONE_WORDS: frozenset[str] = frozenset({"none"})
 
 
 def read_review_rows(path: Path) -> list[dict[str, str]]:
@@ -50,14 +55,20 @@ def read_review_rows(path: Path) -> list[dict[str, str]]:
 
 
 def encode_labels(values: list[str], class_names: tuple[str, ...]) -> np.ndarray:
-    """类别名 → 下标。拿不准的几种写法统一成 `UNCERTAIN`；空白或其它类别名直接报错。"""
+    """类别名 → 下标。
+
+    类别名优先：偏冰分布里的 `none` 是一个正常类别。其余情况下 `none` 记为 `NONE_LABEL`
+    （专家说看不到覆冰），拿不准或部件不在画面里的写法记为 `UNCERTAIN`。空白或其它类别名直接报错。
+    """
     out: list[int] = []
     for value in values:
         key = value.strip().lower()
-        if key in UNCERTAIN_WORDS:
-            out.append(UNCERTAIN)
-        elif key in class_names:
+        if key in class_names:
             out.append(class_names.index(key))
+        elif key in UNCERTAIN_WORDS:
+            out.append(UNCERTAIN)
+        elif key in NONE_WORDS:
+            out.append(NONE_LABEL)
         else:
             raise ValueError(
                 f"未知类别名 {value!r}（可选 {class_names} 或 uncertain），空白表示还没标"
@@ -91,7 +102,12 @@ def between_reviewers(
         ]
         left = np.asarray([x for x, _ in both], dtype=np.int64)
         right = np.asarray([y for _, y in both], dtype=np.int64)
-        certain = (left != UNCERTAIN) & (right != UNCERTAIN)
+        certain = (
+            (left != UNCERTAIN)
+            & (right != UNCERTAIN)
+            & (left != NONE_LABEL)
+            & (right != NONE_LABEL)
+        )
         out[f"{a}|{b}"] = {
             "n_common": len(both),
             "n_compared": int(certain.sum()),
@@ -123,7 +139,16 @@ def main(argv: list[str] | None = None) -> int:
     image_ids = [row["image_id"] for row in rows]
 
     original_source: str
-    if rows[0].get("original_label"):
+    with_original = [i for i, row in enumerate(rows) if row.get("original_label")]
+    if with_original and len(with_original) < len(rows):
+        print(
+            f"[agree] 答案表里有 {len(rows) - len(with_original)} 张图没有原始标签"
+            f"（部件不在画面里），不计入 {args.target}"
+        )
+        rows = [rows[i] for i in with_original]
+        reviewed = reviewed[with_original]
+        image_ids = [image_ids[i] for i in with_original]
+    if rows and rows[0].get("original_label"):
         original = encode_labels([row["original_label"] for row in rows], classes)
         original_source = "csv:original_label"
     else:
@@ -138,15 +163,22 @@ def main(argv: list[str] | None = None) -> int:
         by_id = {r.image_id: r for r in load_manifest(manifest_path)}
         missing = [i for i in image_ids if i not in by_id]
         if missing:
-            print(f"[agree] 有 {len(missing)} 个 image_id 不在清单里，例如 {missing[:3]}")
+            print(f"[agree] 有 {len(missing)} 个 image_id 不在清单里")
             return 1
         original = np.asarray(
             [shape_target_label(by_id[i], args.target) for i in image_ids], dtype=np.int64
         )
-        if (original < 0).any():
-            print(f"[agree] 有 {int((original < 0).sum())} 张图在清单里没有目标标签")
-            return 1
+        has_label = original >= 0
+        if not has_label.all():
+            print(f"[agree] 清单里有 {int((~has_label).sum())} 张图没有 {args.target} 标签，不计入")
+            rows = [row for row, keep in zip(rows, has_label, strict=True) if keep]
+            reviewed = reviewed[has_label]
+            image_ids = [i for i, keep in zip(image_ids, has_label, strict=True) if keep]
+            original = original[has_label]
         original_source = f"manifest:{paths.rel_posix(manifest_path)}"
+    if not rows:
+        print(f"[agree] {args.target} 没有可比较的图")
+        return 1
 
     # 有 reviewer 列时按专家分开统计：同一位专家对每张图只能有一行，避免重复计数
     sections: dict[str, Any] = {}
@@ -185,7 +217,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, block in sections.items():
         print(
             f"[agree] {args.target} / {name}: 共 {block['n_total']} 张，"
-            f"可比 {block['n_compared']} 张，拿不准 {block['n_uncertain']} 张 | "
+            f"可比 {block['n_compared']} 张，拿不准 {block['n_uncertain']} 张，"
+            f"看不到覆冰 {block['n_none']} 张 | "
             f"一致率 {block['agreement']:.2%} 噪声率 {block['noise_rate']:.2%} | "
             f"κ={block['cohen_kappa']:.4f} 二次加权 κ={block['quadratic_kappa']:.4f}"
         )

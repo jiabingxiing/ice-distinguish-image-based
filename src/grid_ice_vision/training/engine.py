@@ -9,16 +9,21 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import torch
 from torch import Tensor, nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 from grid_ice_vision.common.logging import get_logger
+from grid_ice_vision.data.manifest import ManifestRecord
+from grid_ice_vision.data.samplers.scene_stratified import (
+    DEFAULT_SCENE_WEIGHTS,
+    SceneStratifiedSampler,
+)
 
 log = get_logger("train")
 
@@ -91,6 +96,92 @@ def resolve_amp(amp: bool | str, device: str) -> AmpPolicy:
             return AmpPolicy(True, torch.bfloat16, False, "cpu bf16（无需 scaler）")
         return AmpPolicy(False, None, False, "CPU 无 AVX512-BF16/AMX，bf16 无加速，回退 fp32")
     raise ValueError(f"未知 amp 取值: {amp!r}")
+
+
+# ------------------------------------------------------------------ 训练 DataLoader
+def build_train_loader(
+    records: list[ManifestRecord],
+    dataset: Dataset[Any],
+    config: Mapping[str, Any],
+    *,
+    batch_size: int,
+    num_workers: int = 0,
+    collate_fn: Callable[[list[Any]], Any] | None = None,
+    seed: int = 0,
+) -> DataLoader[Any]:
+    """按 ``train.sampler``（兼容 ``training.sampler``）构建训练 DataLoader。
+
+    默认沿用随机打乱；只有 ``enabled: true`` 才使用场景加权采样。
+    """
+    train_cfg = config.get("train", {}) or {}
+    sampler_cfg = train_cfg.get("sampler")
+    if sampler_cfg is None:
+        sampler_cfg = (config.get("training", {}) or {}).get("sampler", {}) or {}
+    if not isinstance(sampler_cfg, Mapping):
+        raise ValueError("train.sampler 必须是配置映射")
+    enabled = sampler_cfg.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("train.sampler.enabled 必须是布尔值")
+    if not enabled:
+        return DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=num_workers,
+            collate_fn=collate_fn,
+        )
+    dataset_len = len(dataset)  # type: ignore[arg-type]
+    if not records and dataset_len == 0:
+        raise ValueError("训练集为空，拒绝构建场景分层采样器")
+    if len(records) != dataset_len:
+        raise ValueError("场景分层采样要求 records 与 dataset 长度一致")
+
+    raw_weights = sampler_cfg.get("weights", DEFAULT_SCENE_WEIGHTS)
+    if not isinstance(raw_weights, Mapping):
+        raise ValueError("train.sampler.weights 必须是场景权重映射")
+    weights: dict[str, float] = {}
+    for scene, raw_weight in raw_weights.items():
+        try:
+            weight = float(raw_weight)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("train.sampler.weights 必须是大于 0 的有限数值") from exc
+        if not math.isfinite(weight) or weight <= 0:
+            raise ValueError("train.sampler.weights 必须是大于 0 的有限数值")
+        weights[str(scene)] = weight
+
+    num_samples_raw = sampler_cfg.get("num_samples")
+    if num_samples_raw is None:
+        num_samples = dataset_len
+    else:
+        try:
+            num_samples = int(num_samples_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("train.sampler.num_samples 必须是正整数") from exc
+        if num_samples < 1 or num_samples != num_samples_raw:
+            raise ValueError("train.sampler.num_samples 必须是正整数")
+
+    sampler_seed_raw = sampler_cfg.get("seed", seed)
+    try:
+        sampler_seed = int(sampler_seed_raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("train.sampler.seed 必须是整数") from exc
+    if sampler_seed != sampler_seed_raw:
+        raise ValueError("train.sampler.seed 必须是整数")
+
+    sampler = SceneStratifiedSampler(
+        [r.scene_group for r in records],
+        weights=weights,
+        num_samples=num_samples,
+        seed=sampler_seed,
+    )
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        sampler=sampler,
+        shuffle=False,
+        num_workers=num_workers,
+        collate_fn=collate_fn,
+    )
 
 
 # ------------------------------------------------------------------ 优化器

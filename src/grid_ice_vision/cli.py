@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,8 @@ def _build_loaders(cfg: dict[str, Any], task: str, eval_split: str = "val") -> t
     from grid_ice_vision.data.manifest import assert_no_leakage, load_manifest
 
     records = load_manifest(get(cfg, "data.manifest"))
+    if task == "seg":
+        _validate_sampler_scenes(cfg, records)
     try:
         assert_no_leakage(records)
     except AssertionError as exc:
@@ -76,8 +79,20 @@ def _build_loaders(cfg: dict[str, Any], task: str, eval_split: str = "val") -> t
             wx_ds,
         )
     if task == "seg":
+        from grid_ice_vision.training.engine import build_train_loader
+
+        tr_records = [r for r in records if r.split == "train"]
+        _validate_sampler_scenes(cfg, tr_records)
+        seg_train = seg_ds.SegmentationDataset(tr_records, root, size, True)
         return (
-            _loader(seg_ds.SegmentationDataset(tr, root, size, True), bs, nw, True, seg_ds.collate),
+            build_train_loader(
+                tr_records,
+                seg_train,
+                cfg,
+                batch_size=bs,
+                num_workers=nw,
+                collate_fn=seg_ds.collate,
+            ),
             _loader(
                 seg_ds.SegmentationDataset(ev, root, size, False), bs, nw, False, seg_ds.collate
             ),
@@ -106,6 +121,32 @@ def _build_loaders(cfg: dict[str, Any], task: str, eval_split: str = "val") -> t
     raise typer.BadParameter(f"未知任务: {task}")
 
 
+def _validate_sampler_scenes(cfg: dict[str, Any], records: list[Any] | None = None) -> None:
+    """拒绝为训练集中未配置的场景静默使用默认权重。"""
+    if records is None:
+        from grid_ice_vision.data.manifest import load_manifest
+
+        records = load_manifest(get(cfg, "data.manifest"))
+    train_cfg = cfg.get("train")
+    if not isinstance(train_cfg, Mapping):
+        train_cfg = {}
+    sampler_cfg = train_cfg.get("sampler")
+    if sampler_cfg is None:
+        training_cfg = cfg.get("training")
+        sampler_cfg = training_cfg.get("sampler") if isinstance(training_cfg, Mapping) else None
+    if not isinstance(sampler_cfg, Mapping) or sampler_cfg.get("enabled") is not True:
+        return
+    scenes = {r.scene_group for r in records if r.split == "train"}
+    raw_weights = sampler_cfg.get("weights")
+    if not isinstance(raw_weights, Mapping):
+        raise typer.BadParameter("train.sampler.weights 必须是场景权重映射")
+    missing = scenes - {str(scene) for scene in raw_weights}
+    if missing:
+        raise typer.BadParameter(
+            f"train.sampler.weights 缺少 {len(missing)} 个训练集场景；拒绝静默使用权重 1"
+        )
+
+
 @app.command()
 def train(
     task: str = typer.Argument(..., help="precip | seg | detector | ice_type"),
@@ -122,8 +163,23 @@ def train(
     configure_torch_cache()
 
     if task == "ice_type":
+        from pathlib import Path
+
+        from grid_ice_vision.common import paths
         from grid_ice_vision.training.ice_type.trainer import run_training
 
+        data_cfg = cfg.get("data", {})
+        if stage == "p3_finetune":
+            from grid_ice_vision.data.manifest import load_manifest
+
+            protocol = str(data_cfg.get("protocol", "monitor_holdout"))
+            manifest_key = "temporal_manifest" if protocol == "temporal_holdout" else "manifest"
+            manifest_path = Path(
+                str(data_cfg.get(manifest_key, "data/manifests/scut_ice_type_v1.jsonl"))
+            )
+            if not manifest_path.is_absolute():
+                manifest_path = paths.PROJ / manifest_path
+            _validate_sampler_scenes(cfg, load_manifest(str(manifest_path)))
         res = run_training(cfg, stage=stage)  # type: ignore[arg-type]
         console.print_json(json.dumps(res, ensure_ascii=False))
         return

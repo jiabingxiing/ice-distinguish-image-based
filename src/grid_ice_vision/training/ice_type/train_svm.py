@@ -213,6 +213,7 @@ def train_cached_classifier(
         model_cfg = {
             "classifier_type": tcfg.classifier_type,
             "best_C": best_c,
+            "val_macro_f1": round(best_score, 4),
             "classes": list(ICE_TYPE_FOUR_CLASSES),
             "oversample_train": tcfg.oversample_train,
             "feature_dim": int(X_tr.shape[1]),

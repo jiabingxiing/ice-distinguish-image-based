@@ -2,7 +2,8 @@
 
 「原始标注」指清单里的标签，「复核标注」指专家重标的结果。噪声率取「被专家改动的比例」，
 它是标签噪声率的估计上界：专家也会出错，且一部分改动来自类别边界本来模糊。
-复核标注里的 `UNCERTAIN`（专家拿不准）不计入 κ，单独计数。
+复核标注里允许两种特殊取值：`UNCERTAIN`（专家拿不准、部件不在画面里）不计入，单独计数；
+`NONE_LABEL`（专家说画面里看不到覆冰）在四分类里没有对应类别，算作被改动，但不进混淆矩阵与 κ。
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import numpy as np
 from sklearn.metrics import cohen_kappa_score
 
 UNCERTAIN: Final[int] = -1
+NONE_LABEL: Final[int] = -2
 
 
 def _nan_to_zero(value: float) -> float:
@@ -40,7 +42,8 @@ def agreement_report(
 ) -> dict[str, Any]:
     """原始标注与复核标注的一致性报告。
 
-    `original`、`reviewed` 是逐图类别下标，长度相同；`reviewed` 里允许出现 `UNCERTAIN`。
+    `original`、`reviewed` 是逐图类别下标，长度相同；`reviewed` 里允许出现
+    `UNCERTAIN` 与 `NONE_LABEL`。
     """
     orig = np.asarray(original, dtype=np.int64).ravel()
     rev = np.asarray(reviewed, dtype=np.int64).ravel()
@@ -48,17 +51,20 @@ def agreement_report(
         raise ValueError(f"长度不一致：原始 {orig.size}，复核 {rev.size}")
     if orig.size and (orig.min() < 0 or orig.max() >= len(class_names)):
         raise ValueError("原始标注含未知类别下标")
+    if rev.size and ((rev < NONE_LABEL) | (rev >= len(class_names))).any():
+        raise ValueError("复核标注含未知类别下标")
 
-    certain = rev != UNCERTAIN
-    n_uncertain = int((~certain).sum())
-    changed = certain & (rev != orig)
+    certain = (rev != UNCERTAIN) & (rev != NONE_LABEL)
+    n_uncertain = int((rev == UNCERTAIN).sum())
+    n_none = int((rev == NONE_LABEL).sum())
+    changed = (certain & (rev != orig)) | (rev == NONE_LABEL)
     per_class: dict[str, Any] = {}
     for idx, name in enumerate(class_names):
         mask = orig == idx
         if not mask.any():
             per_class[name] = {"n": 0, "changed_rate": None, "most_changed_to": None}
             continue
-        moved = rev[mask & changed].tolist()
+        moved = rev[mask & changed & certain].tolist()
         top = Counter(moved).most_common(1)
         per_class[name] = {
             "n": int(mask.sum()),
@@ -71,18 +77,19 @@ def agreement_report(
     for a, b in zip(orig[certain], rev[certain], strict=True):
         confusion[a, b] += 1
 
-    n_compared = int(certain.sum())
+    n_compared = int(certain.sum()) + n_none
     n_changed = int(changed.sum())
     return {
         "n_total": int(orig.size),
         "n_compared": n_compared,
         "n_uncertain": n_uncertain,
+        "n_none": n_none,
         "n_changed": n_changed,
         "agreement": round(float(n_compared - n_changed) / n_compared, 4) if n_compared else 0.0,
         "noise_rate": round(float(n_changed) / n_compared, 4) if n_compared else 0.0,
-        "cohen_kappa": round(cohen_kappa(orig[certain], rev[certain]), 4) if n_compared else 0.0,
+        "cohen_kappa": round(cohen_kappa(orig[certain], rev[certain]), 4) if certain.any() else 0.0,
         "quadratic_kappa": round(quadratic_kappa(orig[certain], rev[certain]), 4)
-        if n_compared
+        if certain.any()
         else 0.0,
         "per_class": per_class,
         "confusion": confusion.tolist(),

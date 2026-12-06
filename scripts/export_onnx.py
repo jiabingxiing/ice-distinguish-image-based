@@ -59,6 +59,10 @@ def main() -> int:
                 "model_name": str(mcfg.get("backbone", "mobilenetv3_small_100")),
                 "model_version": str(mcfg.get("version", wdir.name)),
                 "view_mode": vm,
+                "mask_mode": str(mcfg.get("mask_mode", "none")),
+                "roi_csv": str(mcfg.get("roi_csv", "configs/data/monitor_roi_v1.csv"))
+                if vm in ("roi", "dual") or str(mcfg.get("mask_mode", "none")) == "roi_zero"
+                else None,
                 "image_size": size,
                 "roi_size": roi_size,
                 "pad_value": int(mcfg.get("pad_value", 114)),

@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,12 @@ from grid_ice_vision.data.datasets.ice_type import (
     collate,
     load_monitor_roi_table,
 )
-from grid_ice_vision.data.manifest import ManifestRecord, assert_no_leakage, load_manifest
+from grid_ice_vision.data.manifest import (
+    ManifestRecord,
+    assert_no_leakage,
+    load_manifest,
+    sha256_file,
+)
 from grid_ice_vision.features.ice_type.backbone import IceTypeBackbone
 from grid_ice_vision.features.ice_type.classical import (
     ClassicalFeatureConfig,
@@ -37,7 +43,12 @@ from grid_ice_vision.features.ice_type.roi import NormalizedRoi
 
 def configure_cpu_threads(max_threads: int = 8) -> int:
     """设置 CPU 线程预算，避免 DataLoader/MKL 过度抢占。"""
+    if max_threads < 1:
+        raise ValueError("cpu_threads 必须大于 0")
     n = min(os.cpu_count() or 4, max_threads)
+    os.environ["OMP_NUM_THREADS"] = str(n)
+    os.environ["MKL_NUM_THREADS"] = str(n)
+    os.environ["OPENBLAS_NUM_THREADS"] = str(n)
     torch.set_num_threads(n)
     with contextlib.suppress(RuntimeError):
         torch.set_num_interop_threads(1)
@@ -192,6 +203,131 @@ def cache_stem(protocol: str, image_size: int, tag: str = "") -> str:
     return f"scut_{protocol}_{image_size}{f'_{tag}' if tag else ''}"
 
 
+def _row_ids(cache: dict[str, Any]) -> list[str]:
+    return [str(v) for v in np.asarray(cache["image_ids"]).tolist()]
+
+
+def validate_cache_manifest(
+    cache: dict[str, Any],
+    records: list[ManifestRecord],
+    *,
+    protocol: str,
+    split: str,
+    manifest_path: str | Path | None = None,
+    expected_meta: Mapping[str, Any] | None = None,
+    require_x_full: bool = True,
+) -> None:
+    """NPZ 必须与清单逐图对齐；标签、split 或特征语义变化后必须重抽。"""
+    ids = _row_ids(cache)
+    if require_x_full and "X_full" not in cache:
+        raise ValueError(
+            f"{protocol}/{split}: 特征缓存缺少 X_full，不能用传统特征代替 CNN 特征"
+        )
+    for key in ("X_full", "X_roi", "X_classical"):
+        if key not in cache:
+            continue
+        matrix = np.asarray(cache[key])
+        if matrix.ndim != 2:
+            raise ValueError(f"{protocol}/{split}: {key} 必须是二维矩阵")
+        if matrix.shape[0] != len(ids):
+            raise ValueError(f"{protocol}/{split}: {key} 行数与 image_id 数量不一致")
+    if manifest_path is not None:
+        meta = cache.get("meta") or {}
+        meta_hash = str(meta.get("manifest_sha256", "") or "")
+        if not meta_hash:
+            raise ValueError(f"{protocol}/{split}: 特征缓存缺少 manifest_sha256，先重抽特征")
+        if meta_hash != sha256_file(manifest_path):
+            raise ValueError(
+                f"{protocol}/{split}: 特征缓存绑定的清单哈希与当前清单不一致，先重抽特征"
+            )
+        if bool(meta.get("partial", False)):
+            raise ValueError(f"{protocol}/{split}: 特征缓存是部分抽取结果，不能用于正式训练")
+    if expected_meta is not None and not _meta_matches(cache.get("meta") or {}, expected_meta):
+        raise ValueError(
+            f"{protocol}/{split}: 特征缓存的骨干、池化或预处理与当前配置不一致，"
+            "请用新的 --feature-tag 重抽"
+        )
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"{protocol}/{split}: 特征缓存存在重复 image_id")
+    if len(ids) != len(records) or set(ids) != {r.image_id for r in records}:
+        raise ValueError(
+            f"{protocol}/{split}: 特征缓存与当前清单的 image_id 集合或数量不一致，先重抽特征"
+        )
+    by_id = {r.image_id: r for r in records}
+    bad_split = sum(by_id[i].split != split for i in ids)
+    if bad_split:
+        raise ValueError(f"{protocol}/{split}: 特征缓存里有 {bad_split} 行不属于当前 split")
+    if "y" not in cache:
+        raise ValueError(f"{protocol}/{split}: 特征缓存缺少标签")
+    y = np.asarray(cache["y"], dtype=np.int64).ravel()
+    if len(y) != len(ids):
+        raise ValueError(f"{protocol}/{split}: 特征缓存标签与行数不一致")
+    for row, (image_id, given) in enumerate(zip(ids, y.tolist(), strict=True)):
+        rec = by_id[image_id]
+        if not 0 <= given < len(ICE_TYPE_FOUR_CLASSES):
+            raise ValueError(f"{protocol}/{split}: 特征缓存标签下标越界")
+        if ICE_TYPE_FOUR_CLASSES[given] != str(rec.labels.get("ice_type")):
+            raise ValueError(
+                f"{protocol}/{split}: 特征缓存第 {row + 1} 行标签与当前清单不一致，先重抽特征"
+            )
+
+
+def _meta_mismatches(meta: Mapping[str, Any], expected: Mapping[str, Any]) -> list[str]:
+    """返回语义不一致的字段；旧缓存缺少这些字段时按 v1 缺省值处理。"""
+    defaults = {
+        "backbone": "mobilenetv3_small_100",
+        "pool": "gap",
+        "mask_mode": "none",
+        "feature_tag": "",
+        "roi_enabled": False,
+    }
+    bad: list[str] = []
+    for key, value in expected.items():
+        actual = meta.get(key, defaults.get(key, ""))
+        if key == "roi_enabled":
+            if isinstance(actual, str):
+                actual = actual.strip().lower() in ("1", "true", "yes")
+            if bool(actual) != bool(value):
+                bad.append(key)
+        elif str(actual if actual is not None else "") != str(value):
+            bad.append(key)
+    return bad
+
+
+def _meta_matches(meta: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
+    return not _meta_mismatches(meta, expected)
+
+
+def load_feature_cache_with_manifest(
+    npz_path: str | Path,
+    *,
+    manifest_path: str | Path,
+    protocol: str,
+    split: str,
+    expected_meta: Mapping[str, Any] | None = None,
+    require_x_full: bool = True,
+) -> dict[str, Any]:
+    """训练与评估共用：读缓存并校验清单、split、标签及特征元数据。"""
+    cache = load_feature_cache(npz_path)
+    records = [
+        r
+        for r in load_manifest(manifest_path)
+        if r.split == split
+        and not bool(r.labels.get("noise_candidate", False))
+        and str(r.labels.get("ice_type")) in ICE_TYPE_FOUR_CLASSES
+    ]
+    validate_cache_manifest(
+        cache,
+        records,
+        protocol=protocol,
+        split=split,
+        manifest_path=manifest_path,
+        expected_meta=expected_meta,
+        require_x_full=require_x_full,
+    )
+    return cache
+
+
 def load_cached_protocol(
     protocol: str,
     *,
@@ -213,22 +349,25 @@ def load_cached_protocol(
     stem = cache_stem(protocol, image_size, tag)
     out: dict[str, dict[str, Any]] = {}
     for split in splits:
+        records = [
+            r
+            for r in by_id.values()
+            if r.split == split
+            and not bool(r.labels.get("noise_candidate", False))
+            and str(r.labels.get("ice_type")) in ICE_TYPE_FOUR_CLASSES
+        ]
         path = Path(feature_dir) / f"{stem}_{split}_features.npz"
         legacy = Path(feature_dir) / f"scut_{protocol}_{image_size}_roi_{split}_features.npz"
         if not path.exists() and not tag and legacy.exists():
             path = legacy
         cache = load_feature_cache(path)
-        ids = [str(v) for v in cache["image_ids"].tolist()]
-        missing = [i for i in ids if i not in by_id]
-        if missing:
-            raise ValueError(
-                f"{protocol}/{split}: 特征缓存里有 {len(missing)} 个 image_id 不在清单中，"
-                "先重抽特征再评估"
-            )
+        validate_cache_manifest(
+            cache, records, protocol=protocol, split=split, manifest_path=manifest_path
+        )
         out[split] = {
             **cache,
             "X": np.asarray(cache["X_full"], dtype=np.float32),
-            "records": [by_id[i] for i in ids],
+            "records": [by_id[i] for i in _row_ids(cache)],
         }
     return out
 
@@ -292,15 +431,23 @@ def derive_protocol_cache(
     for split in SPLITS:
         rows = [row_of[r.image_id] for r in dst_records if r.split == split]
         payload = {key: value[rows] for key, value in arrays.items()}
+        src_meta = src[split].get("meta") or {}
         save_feature_cache(
             Path(feature_dir) / f"{stem}_{split}_features.npz",
             payload,
             {
+                **src_meta,
                 "split": split,
                 "protocol": dst_protocol,
+                "manifest_sha256": sha256_file(dst_manifest),
                 "image_size": image_size,
-                "backbone": (src[SPLITS[0]].get("meta") or {}).get("backbone"),
-                "n_samples": len(rows),
+            "n_samples": len(rows),
+            "n_loaded": len(rows),
+            "n_selected": len(rows),
+            "n_missing": 0,
+            "feature_dim": int(payload["X_full"].shape[1]),
+            "n_masked": len(rows) if src_meta.get("mask_mode", "none") != "none" else 0,
+            "partial": False,
                 "derived_from": src_protocol,
             },
         )
@@ -321,10 +468,14 @@ def split_concatenated_cache(
     前一半列是 CLS，后一半列是 patch 均值。拼接缓存保留不删，占用只有两倍单套大小。
     """
     src_stem = cache_stem(protocol, image_size, src_tag)
+    if not src_tag or len(set(out_tags)) != 2 or src_tag in out_tags or not all(out_tags):
+        raise ValueError("拆分缓存需要两个不同的非空输出标签，且不能与源标签相同")
     out: dict[str, dict[str, int]] = {tag: {} for tag in out_tags}
     for split in SPLITS:
         cache = load_feature_cache(Path(feature_dir) / f"{src_stem}_{split}_features.npz")
         feats = np.asarray(cache["X_full"], dtype=np.float32)
+        if feats.ndim != 2 or feats.shape[1] % 2:
+            raise ValueError(f"{src_stem}/{split}: 拼接特征维数必须为偶数，实际 {feats.shape}")
         half = feats.shape[1] // 2
         meta = dict(cache.get("meta") or {})
         parts = (feats[:, :half], feats[:, half:])
@@ -352,6 +503,8 @@ def extract_and_cache_features(
     data_cfg = cfg.get("data", {}) or {}
     model_cfg = cfg.get("model", {}) or {}
     tr_cfg = cfg.get("training", {}) or {}
+    if extract_cnn and limit_per_split is not None:
+        raise ValueError("正式 CNN 特征缓存禁止部分写入（--limit）；调试请用独立 feature_dir")
 
     protocol = str(data_cfg.get("protocol", "monitor_holdout"))
     manifest_key = "temporal_manifest" if protocol == "temporal_holdout" else "manifest"
@@ -361,7 +514,6 @@ def extract_and_cache_features(
 
     records = load_manifest(manifest_path)
     assert_no_leakage(records)
-
     image_size = int(data_cfg.get("image_size", 224))
     roi_size = int(data_cfg.get("roi_size", 224))
     pad_value = int(data_cfg.get("pad_value", 114))
@@ -381,12 +533,10 @@ def extract_and_cache_features(
     pool = str(model_cfg.get("pool", "gap"))
     tag = str(data_cfg.get("feature_tag", "") or "")
     if extract_cnn:
-        provider = str(model_cfg.get("provider", "timm"))
-        pretrained = bool(model_cfg.get("pretrained", True))
         backbone = IceTypeBackbone(
             backbone_name,
-            provider=provider,  # type: ignore[arg-type]
-            pretrained=pretrained,
+            provider=str(model_cfg.get("provider", "timm")),  # type: ignore[arg-type]
+            pretrained=bool(model_cfg.get("pretrained", True)),
             allow_fallback=bool(model_cfg.get("allow_fallback", False)),
             pool=pool,  # type: ignore[arg-type]
             image_size=image_size if pool != "gap" else None,
@@ -396,21 +546,18 @@ def extract_and_cache_features(
     feat_dir = Path(str(tr_cfg.get("feature_dir", "artifacts/features")))
     if not feat_dir.is_absolute():
         feat_dir = paths.PROJ / feat_dir
-
+    prefix = cache_stem(protocol, image_size, tag) + ("_roi" if roi_enabled else "")
     cls_cfg = ClassicalFeatureConfig.from_config(cfg)
     q_th = IceTypeQualityThresholds.from_config(cfg)
+    manifest_hash = sha256_file(manifest_path)
 
-    prefix = cache_stem(protocol, image_size, tag)
-    if roi_enabled:
-        prefix += "_roi"
-    man_label = (
-        paths.rel_posix(manifest_path)
-        if manifest_path.resolve().is_relative_to(paths.PROJ.resolve())
-        else manifest_path.name
-    )
     summary: dict[str, Any] = {
         "protocol": protocol,
-        "manifest": man_label,
+        "manifest": (
+            paths.rel_posix(manifest_path)
+            if manifest_path.resolve().is_relative_to(paths.PROJ.resolve())
+            else manifest_path.name
+        ),
         "image_size": image_size,
         "roi_enabled": roi_enabled,
         "feature_tag": tag,
@@ -418,6 +565,8 @@ def extract_and_cache_features(
         "threads": threads,
         "backbone": backbone.spec.name if backbone is not None else None,
         "pool": pool,
+        "extract_cnn": extract_cnn,
+        "extract_classical": extract_classical,
         "feature_dim": int(backbone.feature_dim) if backbone is not None else None,
         "classes": list(ICE_TYPE_FOUR_CLASSES),
         "splits": {},
@@ -427,6 +576,55 @@ def extract_and_cache_features(
         sp_recs = [r for r in records if r.split == sp]
         if not sp_recs:
             raise ValueError(f"split={sp!r} 为空")
+        out_npz = feat_dir / f"{prefix}_{sp}_features.npz"
+        expected_meta = {
+            "split": sp,
+            "protocol": protocol,
+            "image_size": image_size,
+            "roi_enabled": roi_enabled,
+            "feature_tag": tag,
+            "mask_mode": mask_mode,
+            "pool": pool,
+        }
+        if extract_cnn:
+            expected_meta["backbone"] = backbone.spec.name if backbone is not None else None
+            if out_npz.exists() and not tag:
+                old_cache = load_feature_cache(out_npz)
+                old_meta = old_cache.get("meta") or {}
+                changed = _meta_mismatches(
+                    old_meta, {"backbone": backbone_name, "pool": pool, "mask_mode": mask_mode}
+                )
+                if changed:
+                    raise ValueError(
+                        f"{out_npz}: 骨干、池化或掩码变化时必须提供非空 feature_tag，"
+                        f"不能覆盖默认缓存（不一致字段: {', '.join(changed)}）"
+                    )
+                if not str(old_meta.get("manifest_sha256", "") or ""):
+                    raise ValueError(
+                        f"{out_npz}: 默认缓存缺少 manifest_sha256，先离线补齐元数据再复用"
+                    )
+            try:
+                cached = load_feature_cache_with_manifest(
+                    out_npz,
+                    manifest_path=manifest_path,
+                    protocol=protocol,
+                    split=sp,
+                    expected_meta=expected_meta,
+                )
+            except (FileNotFoundError, ValueError):
+                pass
+            else:
+                if extract_classical and "X_classical" not in cached:
+                    # 已有 CNN 缓存但缺传统特征时，仍需补抽，不能直接跳过
+                    pass
+                else:
+                    summary["splits"][sp] = {
+                        "path": out_npz.as_posix(),
+                        "n_samples": len(cached["y"]),
+                        "cache_hit": True,
+                    }
+                    continue
+
         data = extract_split_features(
             sp_recs,
             root=root,
@@ -446,19 +644,83 @@ def extract_and_cache_features(
             limit=limit_per_split,
         )
         meta = {
-            "split": sp,
-            "protocol": protocol,
-            "image_size": image_size,
-            "roi_enabled": roi_enabled,
-            "feature_tag": tag,
-            "mask_mode": mask_mode,
+            **expected_meta,
+            "manifest_sha256": manifest_hash,
             "n_masked": int(data["roi_available"].sum()) if mask_mode != "none" else 0,
-            "backbone": backbone.spec.name if backbone is not None else None,
-            "pool": pool,
+            "n_loaded": len(data["y"]),
+            "n_selected": len(sp_recs),
+            "n_missing": len(sp_recs) - len(data["y"]),
+            "partial": len(data["y"]) != len(sp_recs) or limit_per_split is not None,
             "n_samples": len(data["y"]),
             "elapsed_s": data["elapsed_s"],
         }
-        out_npz = feat_dir / f"{prefix}_{sp}_features.npz"
+        if not extract_cnn:
+            if not extract_classical:
+                raise ValueError("extract_cnn=False 时必须至少抽取传统特征")
+            if "X_classical" not in data:
+                raise ValueError("传统特征抽取结果缺少 X_classical")
+            if out_npz.exists():
+                # 只补传统特征：保留旧 CNN 特征，但必须属于同一清单与预处理语义。
+                old = load_feature_cache(out_npz)
+                old_meta = old.get("meta") or {}
+                validate_cache_manifest(
+                    old,
+                    [
+                        r
+                        for r in records
+                        if r.split == sp
+                        and not bool(r.labels.get("noise_candidate", False))
+                        and str(r.labels.get("ice_type")) in ICE_TYPE_FOUR_CLASSES
+                    ],
+                    protocol=protocol,
+                    split=sp,
+                    manifest_path=manifest_path,
+                    expected_meta={
+                        "split": sp,
+                        "protocol": protocol,
+                        "image_size": image_size,
+                        "roi_enabled": roi_enabled,
+                        "feature_tag": tag,
+                        "mask_mode": mask_mode,
+                    },
+                )
+                old_cnn_meta = {
+                    key: old_meta[key]
+                    for key in ("backbone", "pool", "feature_dim")
+                    if key in old_meta
+                }
+                if not old_cnn_meta.get("backbone") or "X_full" not in old:
+                    raise ValueError(f"{out_npz}: 旧缓存缺少 CNN 特征或骨干元数据，不能合并")
+                old_backbone = str(old_meta.get("backbone", ""))
+                old_pool = str(old_meta.get("pool", ""))
+                old_mask = str(old_meta.get("mask_mode", ""))
+                if (
+                    old_backbone != backbone_name
+                    or old_pool != pool
+                    or old_mask != mask_mode
+                ):
+                    raise ValueError(
+                        f"{out_npz}: 旧缓存的骨干、池化或预处理与当前配置不一致，不能合并"
+                    )
+                payload = {**{k: v for k, v in old.items() if k != "meta"}, **data}
+                merged_meta = {
+                    **old_meta,
+                    **meta,
+                    **old_cnn_meta,
+                    "manifest_sha256": manifest_hash,
+                    "feature_dim": int(old["X_full"].shape[1]),
+                    "classical_feature_dim": int(data["X_classical"].shape[1]),
+                    "n_masked": int(old_meta.get("n_masked", 0)),
+                }
+                save_feature_cache(out_npz, payload, merged_meta)
+                summary["splits"][sp] = {
+                    "path": out_npz.as_posix(),
+                    "n_samples": len(data["y"]),
+                    "elapsed_s": data["elapsed_s"],
+                }
+                continue
+            meta["backbone"] = None
+            meta["feature_dim"] = int(data["X_classical"].shape[1])
         save_feature_cache(out_npz, data, meta)
         npz_label = (
             paths.rel_posix(out_npz)

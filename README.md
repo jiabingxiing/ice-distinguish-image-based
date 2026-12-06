@@ -7,8 +7,8 @@
 
 > 远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>（公开，默认分支 `main`）。
 > 本仓库是 `../plans/IMPLEMENTATION_PLAN.md`（合并版 v1.0）的代码落地，
-> 当前实施基线为 `../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md`（v2.1）。
-> 计划与调研文档的唯一真源是工作区根 `../plans/`，本仓库 `docs/` 只放验证记录与设计文档。
+> 当前实施基线为 `../plans/电网覆冰智能识别_v2.2-真实基线与类型分类提升-实现计划.md`（v2.2）。
+> 上一版为 v2.1。计划与调研文档的唯一真源是工作区根 `../plans/`，本仓库 `docs/` 只放验证记录与设计文档。
 > 本文件只描述**怎么跑**与**边界在哪**。
 
 ---
@@ -72,10 +72,10 @@ uv run giv serve --config configs/model/pipeline.yaml --port 8000
 
 ```bash
 # 7 个形状目标（覆冰有无、偏冰分布、导线覆冰形状）在冻结特征上的真实基线
-# 覆冰有无两个目标在 RBF 头上失效，要看 logistic 头；结果与读法见 docs/cpu_ice_type_baseline.md §6
-uv run python scripts/eval_shape_targets.py --protocol monitor_holdout --classifier logistic
+# 默认按目标选分类头；结果与读法见 docs/cpu_ice_type_baseline.md §6
+uv run python scripts/eval_shape_targets.py --protocol monitor_holdout
 
-# 标签噪声审计：按终端分组做折外预测，输出自置信度排序表
+# 标签噪声审计：训练行只在 train 内做折外预测，输出自置信度排序表
 uv run python scripts/audit_label_noise.py --protocol monitor_holdout
 
 # 评估冰型四分类并写出回归指标；再对照入库基线（configs/regression/）跑 e2e 回归
@@ -85,7 +85,20 @@ uv run pytest tests/e2e -q
 # 换骨干抽特征。换骨干、换池化或开背景抑制时必须带 --feature-tag，否则脚本拒绝运行
 uv run python scripts/extract_ice_type_features.py --backbone convnext_tiny.in12k_ft_in1k --feature-tag cnxt
 uv run python scripts/derive_protocol_cache.py --feature-tag cnxt   # 同一批图只前向一次，派生 Temporal 协议
+
+# 人工复核任务包（图像含客户信息，只留本机内网）
+uv run python scripts/export_review_package.py --task relabel --n 300
+uv run python scripts/export_review_package.py --task prelabel_review --n 300
+
+# 批量接口性能基准：只使用合成图和随机权重
+uv run python scripts/benchmark_batch_api.py --rounds 5
+
+# 业务方人工确认无冰帧后，再建基准索引；不会根据 ice_type=none 自动认定无冰
+uv run python scripts/build_baseline_index.py --manifest data/manifests/baseline_frames.jsonl
 ```
+
+服务接口与批量接口见 `docs/api_csg_adapter.md`。主站字段协议**未确认**，只用于联调。
+标注任务包的操作步骤见 `docs/annotation_guide.md` §9。两个任务包各 300 个任务，最终版在 `artifacts/review_package_v2/`。
 
 ### 天气分类（P1，WEAPD / CC0）
 
@@ -151,8 +164,11 @@ configs/regression/   入库的回归基线：只有指标、模型目录与清�
 
 ## 7. 版本
 
-- `0.1.0` — P0–P4 工程闭环（方法 + 合成验证）。生产精度未验证。
-- `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.1.0`。
+- `0.2.0` — v2.2 基线、类型分类提升与工程缺口（方法 + 合成验证）。生产精度未验证。
+- 覆冰类型主线仍为 v1。E1-cls 等新模型未通过采纳规则，不替换产品权重。
+- `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.2.0`。
+- 服务版本从 `grid_ice_vision.__version__` 读取，与包版本一致。
+- `SCHEMA_VERSION` 保持 `1.0.0`，响应与清单 schema 未发生破坏性变更。
 - **分支现状（2026-12-06 实测）**：
   - `master` = `359d89d`，与 `origin/main` 完全同步（0 ahead / 0 behind）。2026-12-06 已把 v2.1 Stage 0 基础层的
     **8 个提交**快进合入并推送：CASP 分割增强、椭圆截面等值冰厚、YOLO11n 检测/分割后端、`ignore_index` 掩码损失、

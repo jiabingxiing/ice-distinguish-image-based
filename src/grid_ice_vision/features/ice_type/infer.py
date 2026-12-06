@@ -30,6 +30,7 @@ from grid_ice_vision.features.ice_type.roi import (
     center_fallback_crop,
     crop_normalized_roi,
     detect_view_drift,
+    mask_outside_roi,
 )
 
 
@@ -41,6 +42,7 @@ class IceTypeInferConfig:
     roi_size: int = 224
     pad_value: int = 114
     view_mode: Literal["full", "roi", "dual"] = "full"
+    mask_mode: Literal["none", "roi_zero"] = "none"
     model_name: str = "mobilenet_v3_small_ice_type"
     model_version: str = "v1"
     drift_corr_min: float = 0.35
@@ -54,15 +56,20 @@ class IceTypeInferConfig:
         m = cfg.get("model", {}) or {}
         p = cfg.get("preprocess", {}) or {}
         q = cfg.get("quality", {}) or {}
-        vm = str(m.get("view_mode", "full"))
+        vm = str(m.get("view_mode", p.get("view_mode", "full")))
         view_mode: Literal["full", "roi", "dual"] = (
             vm if vm in ("full", "roi", "dual") else "full"  # type: ignore[assignment]
+        )
+        mm = str(m.get("mask_mode", p.get("mask_mode", "none")))
+        mask_mode: Literal["none", "roi_zero"] = (
+            mm if mm in ("none", "roi_zero") else "none"  # type: ignore[assignment]
         )
         return cls(
             image_size=int(p.get("image_size", 224)),
             roi_size=int(p.get("roi_size", 224)),
             pad_value=int(p.get("pad_value", 114)),
             view_mode=view_mode,
+            mask_mode=mask_mode,
             model_name=str(m.get("backbone", "mobilenetv3_small_100")),
             model_version=str(m.get("version", "v1")),
             drift_corr_min=float(q.get("drift_corr_min", 0.35)),
@@ -224,7 +231,13 @@ class IceTypeInferencer:
                 inference_ms=ms,
             )
 
-        full_lb = letterbox(image_bgr, self.cfg.image_size, pad_value=self.cfg.pad_value)
+        # 背景抑制与离线抽取保持一致；质检始终看原图
+        model_image = (
+            mask_outside_roi(image_bgr, roi)
+            if self.cfg.mask_mode == "roi_zero" and roi is not None
+            else image_bgr
+        )
+        full_lb = letterbox(model_image, self.cfg.image_size, pad_value=self.cfg.pad_value)
         full_chw = to_chw(full_lb, normalize=True)
         roi_chw: np.ndarray | None = None
         if roi_crop is not None:

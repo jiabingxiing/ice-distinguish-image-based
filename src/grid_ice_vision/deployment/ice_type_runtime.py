@@ -110,6 +110,7 @@ def load_onnx_ice_type_inferencer(
         roi_size=int(meta.get("roi_size", 224)),
         pad_value=int(meta.get("pad_value", 114)),
         view_mode=vm,
+        mask_mode=str(meta.get("mask_mode", "none")),  # type: ignore[arg-type]
         model_name=str(meta.get("model_name", "mobilenetv3_small_100")),
         model_version=str(meta.get("model_version", model_p.stem)),
         quality_thresholds=q_th,

@@ -252,6 +252,7 @@ def collate(batch: list[dict[str, Any]]) -> dict[str, Any]:
         out["image_bgr"] = [b["image_bgr"] for b in batch]
     if "roi_bgr" in batch[0]:
         out["roi_bgr"] = [b["roi_bgr"] for b in batch]
-    if "quality_bgr" in batch[0]:
-        out["quality_bgr"] = [b["quality_bgr"] for b in batch]
+    if any("quality_bgr" in b for b in batch):
+        # 混合批次里没有 ROI 的终端仍需质检图，用未屏蔽的全图补上
+        out["quality_bgr"] = [b.get("quality_bgr", b["image_bgr"]) for b in batch]
     return out

@@ -12,7 +12,8 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [`v2.1 性能寻优与 DTL-IceNet 融合`](../../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md) | v2.1 算法寻优与 DTL-IceNet 融合 | **现役** |
+| [`v2.2 真实基线与类型分类提升`](../../plans/电网覆冰智能识别_v2.2-真实基线与类型分类提升-实现计划.md) | v2.2 真实基线、类型分类提升、工程缺口 | **现役** |
+| [`v2.1 性能寻优与 DTL-IceNet 融合`](../../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md) | v2.1 算法寻优与 DTL-IceNet 融合 | 有效 |
 | [`v2.0 实现计划`](../../plans/电网覆冰智能识别_v2.0-实现计划.md) | v2.0 实现计划（架构、里程碑、验收口径） | 有效 |
 | [`纯 CPU 代码改进`](../../plans/电网覆冰类型识别_纯CPU代码改进-实现计划.md) | 纯 CPU 冰型识别改进实施计划 | 有效 |
 | [`数据可行性需求调研报告 v1.0`](../../plans/数据可行性需求调研报告_v1.0.md) | 数据可得性、许可与体量调研 | 有效 |
@@ -29,7 +30,8 @@
 | `architecture.md` | 分层架构与依赖方向 |
 | `acceptance_targets.md` | 验收指标口径（硬门槛 / 软目标 / 文献参考） |
 | `severity_rubric.md` | 覆冰程度分级标准 |
-| `annotation_guide.md` | 标注规范 |
+| `annotation_guide.md` | 标注规范（§9 为 SCUT 专家复核任务包） |
+| `api_csg_adapter.md` | 主站适配接口与批量接口的默认契约（字段协议未确认） |
 | `annotation_effort_estimate.md` | 标注工作量实测估算 |
 | `decisions/ADR-*.md` | 架构决策记录 |
 | `model_cards/` | 模型卡片 |
@@ -40,7 +42,7 @@
 |---|---|
 | `cpu_fallback_assessment.md` | CPU 回退可行性与实测时延 |
 | `cpu_training_budget.md` | CPU 训练预算 |
-| `cpu_ice_type_baseline.md` | SCUT 纯 CPU 覆冰类型四分类基线与消融 |
+| `cpu_ice_type_baseline.md` | SCUT 真实基线、形状目标与类型分类实验 |
 | `m3_severity_report.md` | M3 严重程度 Track A 验证 |
 | `p2_smoke_report.md` | P2 检测冒烟结果 |
 | `perf_ablation_v21_report.md` | v2.1 Stage 2 受控性能寻优与消融对比 |

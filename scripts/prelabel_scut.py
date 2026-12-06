@@ -17,7 +17,7 @@ import argparse
 import csv
 import json
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,7 @@ from grid_ice_vision.data.manifest import (  # noqa: E402
     load_manifest,
     write_manifest,
 )
+from grid_ice_vision.data.sampling import stratified_select_test  # noqa: E402
 from grid_ice_vision.data.transforms.common import (  # noqa: E402
     _imread_unicode,
     imwrite_unicode,
@@ -59,48 +60,6 @@ def _load_monitor_rois(csv_path: Path) -> dict[str, tuple[float, float, float, f
                 str(row.get("asset_type", "insulator")),
             )
     return out
-
-
-def stratified_select_test(
-    records: list[ManifestRecord], n_target: int = 300, seed: int = 42
-) -> list[ManifestRecord]:
-    """按 ice_type × camera_id 对 Monitor-Holdout test 分层抽样（去重噪图后优先覆盖更多终端）。"""
-    pool = [r for r in records if r.split == "test" and not r.labels.get("noise_candidate")]
-    if len(pool) <= n_target:
-        return pool
-
-    by_type: dict[str, list[ManifestRecord]] = defaultdict(list)
-    for r in pool:
-        by_type[str(r.labels.get("ice_type", "unknown"))].append(r)
-
-    rng = np.random.default_rng(seed)
-    selected: list[ManifestRecord] = []
-    # 按各冰种真实占比分配配额，并轮询不同 monitor_id 确保终端多样性
-    for _itype, items in sorted(by_type.items()):
-        quota = max(1, round(n_target * len(items) / len(pool)))
-        by_mon: dict[str, list[ManifestRecord]] = defaultdict(list)
-        for item in items:
-            by_mon[item.camera_id].append(item)
-        mon_keys = list(by_mon.keys())
-        rng.shuffle(mon_keys)
-        for mk in mon_keys:
-            rng.shuffle(by_mon[mk])
-        picked = 0
-        idx = 0
-        while picked < quota and any(by_mon.values()):
-            mk = mon_keys[idx % len(mon_keys)]
-            idx += 1
-            if by_mon[mk]:
-                selected.append(by_mon[mk].pop())
-                picked += 1
-
-    if len(selected) > n_target:
-        selected = selected[:n_target]
-    elif len(selected) < n_target:
-        chosen_ids = {r.image_id for r in selected}
-        rem = [r for r in pool if r.image_id not in chosen_ids]
-        selected.extend(rem[: n_target - len(selected)])
-    return sorted(selected, key=lambda r: (r.camera_id, r.image_id))
 
 
 def _grabcut_silhouette(img_bgr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:

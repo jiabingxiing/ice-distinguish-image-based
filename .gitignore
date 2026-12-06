@@ -36,6 +36,9 @@ data/processed/*
 !data/**/README.md
 data/manifests/*.jsonl
 
+# 基准帧索引由业务方人工确认的清单生成，终端信息不入库；目录说明文件保留。
+data/baseline_index/*.jsonl
+
 # 划分索引由 scripts/build_scut_manifest.py 确定性重建（固定 seed=42）。
 # 产物含客户单位名称、线路名与杆塔编号，属敏感台账信息，**不入库**。
 # 需要时本地生成：python scripts/build_scut_manifest.py

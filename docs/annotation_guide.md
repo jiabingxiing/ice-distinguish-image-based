@@ -118,3 +118,62 @@ scope: project
 - 每批 **10% 抽检**，Cohen's κ ≥ 0.75 方可入库；
 - 争议样本进仲裁队列，由第三人裁决并记录理由；
 - κ < 0.75 时先合并类别（如 glaze/rime → mixed），再细化 rubric，**不要靠加标注量硬扛**。
+
+## 9. SCUT 专家复核任务包（v2.2 T32，2026-12-06 增补）
+
+目的：估计 SCUT 现有标签的噪声率，给覆冰类型 0.70 门槛的评估口径提供依据。
+两个任务包都由 `scripts/export_review_package.py` 生成，产物在 `artifacts/review_package/`。
+2026-12-06 修复空复核、分割清单错配与抽样配额后，最终版重建在 `artifacts/review_package_v2/`。旧版保留，不再使用。
+只留在本机内网。图像含客户线路信息，不上传到任何外部服务。
+
+| 任务包 | 内容 | 数量 | 回收命令 |
+|---|---|---|---|
+| `relabel` | 专家重标冰型、导线覆冰、绝缘子覆冰、绝缘子纵向与横向分布 | 300 张，其中 30 张由第 2 位专家再标一遍 | `scripts/import_review_results.py --task relabel` |
+| `prelabel_review` | 复核 YOLO 加 SAM 2 的预标注检测框；掩码只记核对结论 | 300 张（预标注全量） | `scripts/import_review_results.py --task prelabel_review` |
+
+### 9.1 重标任务怎么抽
+
+- 从 Monitor-Holdout 的 test 划分（1,517 张、57 个终端）按冰型分层抽 300 张。各冰型的配额与其占比相同，并在终端间轮询。
+- **盲标**：标注界面上不显示原标签。原标签在 `answer_key.csv`，只用于事后统计，不要导入 Label Studio。
+
+### 9.2 填写口径（在 §4 基础上的补充）
+
+| 字段 | 可选答案 | 口径 |
+|---|---|---|
+| 覆冰类型 | `glaze`、`rime`、`wet_snow`、`mixed`、`none`、`uncertain` | `none` 表示画面里看不到覆冰。拿不准选 `uncertain`，不要猜 |
+| 导线覆冰 | `yes`、`no`、`not_in_frame` | 画面里没有导线选 `not_in_frame`，不能选 `no` |
+| 绝缘子覆冰 | `yes`、`no`、`not_in_frame` | 同上 |
+| 绝缘子纵向分布 | `none`、`top`、`middle`、`bottom`、`all`、`uncertain` | 绝缘子不在画面里选 `uncertain` |
+| 绝缘子横向分布 | `none`、`uniform`、`left_heavy`、`right_heavy`、`uncertain` | 同上 |
+| 这张图好不好判 | `easy`、`hard` | 用来分层看噪声率 |
+
+统计口径：
+
+- `uncertain` 与 `not_in_frame` 不计入 κ，单独计数。
+- 冰型选 `none` 算作「被改动」，计入噪声率，但不进混淆矩阵。
+- 导线（或绝缘子）目标不适用的图，不进对应目标的统计。
+
+### 9.3 回收后怎么统计
+
+```bash
+uv run python scripts/export_review_package.py --task relabel --n 300
+uv run python scripts/import_review_results.py --task relabel --in artifacts/review_package/relabel/export.json
+uv run python scripts/label_agreement.py --target ice_type --review artifacts/review_package/relabel/reviewed_ice_type.csv
+```
+
+- 噪声率 = 被专家改动的比例，是标签噪声率的**上界**。专家也会出错，一部分改动来自类别边界本来模糊。
+- 专家间 κ 只用 30 张双标图。样本量小，只作参考。
+- 入库门槛沿用 §8：κ ≥ 0.75。
+- 回收脚本拒绝未知 `image_id`、文件名或顺序错配、COCO 哈希变化，防止混入其他任务包；错误只报数量与原因。
+- `annotations_merged.json` 保留全量预标注；`annotations_reviewed_only.json` 只含已复核图，用于 mAP。
+
+### 9.4 预标注复核的边界
+
+- **检测框**：预标注以矩形预测的形式出现，专家逐个核对、改正。复核后的框写进 `annotations_reviewed_only.json`，只含已复核的图，可直接用来算 mAP。
+- **掩码**：只给叠加图查看，**不做像素级修改**。掩码有问题时把结论选成 `needs_fix`，这些图不进分割指标。
+- 没有标注记录的图按未复核处理，不会进 mAP 评估。
+- `box_verdict` 与 `mask_verdict` 都填写后，才算完成复核。草稿或只填一个结论的图按未复核处理。
+- 已完成复核的图可以把框全部删除。此时该图进入复核专用 COCO，框数为 0。
+- 导出与回收都校验检测、分割清单的逐图对应关系，并校验分割清单哈希。叠加图不得来自另一张图或另一个终端。
+- 抽样前拒绝重复 `image_id`。补足阶段仍按冰型配额，不会把少数类挤掉。
+- Label Studio 的本地文件服务与菜单名称随版本变化，**未确认**。确认方法：标注负责人在所用版本上用前 5 个任务试跑一遍。
