@@ -68,6 +68,25 @@ uv run giv serve --config configs/model/pipeline.yaml --port 8000
 > `giv infer` 目前**没有** `--random-weights` 选项，仓库内也**没有** `samples/demo.jpg`；
 > 自带的合成自检是 `scripts/demo_synthetic.py`。
 
+### 真实基线、标签审计与回归（v2.2，需要本机 SCUT 清单与特征缓存）
+
+```bash
+# 7 个形状目标（覆冰有无、偏冰分布、导线覆冰形状）在冻结特征上的真实基线
+# 覆冰有无两个目标在 RBF 头上失效，要看 logistic 头；结果与读法见 docs/cpu_ice_type_baseline.md §6
+uv run python scripts/eval_shape_targets.py --protocol monitor_holdout --classifier logistic
+
+# 标签噪声审计：按终端分组做折外预测，输出自置信度排序表
+uv run python scripts/audit_label_noise.py --protocol monitor_holdout
+
+# 评估冰型四分类并写出回归指标；再对照入库基线（configs/regression/）跑 e2e 回归
+uv run python scripts/evaluate_ice_type.py --protocol monitor_holdout --split test
+uv run pytest tests/e2e -q
+
+# 换骨干抽特征。换骨干、换池化或开背景抑制时必须带 --feature-tag，否则脚本拒绝运行
+uv run python scripts/extract_ice_type_features.py --backbone convnext_tiny.in12k_ft_in1k --feature-tag cnxt
+uv run python scripts/derive_protocol_cache.py --feature-tag cnxt   # 同一批图只前向一次，派生 Temporal 协议
+```
+
 ### 天气分类（P1，WEAPD / CC0）
 
 ```bash
@@ -107,6 +126,7 @@ src/grid_ice_vision/
 scripts/      数据转换、合成、校验、导出
 docs/         架构、标注规范、等级 rubric、许可台账、ADR、模型卡、公开数据验证矩阵、CPU 训练预算
 tests/        unit（每次提交）/ integration（每次 PR）/ e2e（每日回归）
+configs/regression/   入库的回归基线：只有指标、模型目录与清单哈希，不含台账内容
 ```
 
 硬规则见 `AGENTS.md`。远程为 <https://github.com/jiabingxiing/ice-distinguish-image-based>；
@@ -121,20 +141,24 @@ tests/        unit（每次提交）/ integration（每次 PR）/ e2e（每日�
 
 ## 6. 许可与合规
 
-- 生产链路**不使用** Ultralytics（AGPL-3.0）。`scripts/prelabel.py` 是唯一允许 import ultralytics 的地方，其产物只进人工修订流程，不产生生产权重。
-- 检测器为 `timm backbone + 自建 GFL 头`（Apache-2.0 / MIT 依赖链）。
+- **Ultralytics 分层治理**（ADR-0001 交付约束 + ADR-0005 寻优期放开）：寻优期允许 **6 个已登记模块** import `ultralytics`
+  （`scripts/prelabel.py`、`scripts/prelabel_scut.py`、`scripts/train_yolo.py`、`scripts/run_ablation_v21.py`、
+  `features/detection/yolo_backend.py`、`features/ice/yolo_seg_backend.py`）。**对外交付物不得含 Ultralytics**，
+  必须能回退 `timm backbone + 自建 GFLHead` 链路；范围由 `tests/unit/test_license_guard.py` 守住。
+- 生产链路的检测器为 `timm backbone + 自建 GFL 头`（Apache-2.0 / MIT 依赖链）。YOLO11n 后端只在寻优配置
+  `configs/model/pipeline_v21_optimal.yaml` 里启用。
 - 外部数据集的许可状态见 `docs/data_license_ledger.md`；**许可未确认的资源只能进 `data/external/`（只读、不参与训练）**。
 
 ## 7. 版本
 
 - `0.1.0` — P0–P4 工程闭环（方法 + 合成验证）。生产精度未验证。
 - `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.1.0`。
-- **分支现状（2026-11-27 实测）**：
-  - `master` = `eb0efc3`，与 `origin/main` 完全同步（0 ahead / 0 behind），已含纯 CPU 冰型基线、
-    ONNX 运行时、受控 pipeline/API/CLI、ADR-0004。
-  - 当前检出分支 `feat/dtl-icenet-casp-ellipse`，领先 `master` 7 个提交：CASP 分割增强、
-    椭圆截面等值冰厚、YOLO11n 检测/分割后端、`ignore_index` 掩码损失、v2.1 Stage 2 消融报告。
-    **这 7 个提交尚未进入 `master`，也未推送。**
+- **分支现状（2026-12-06 实测）**：
+  - `master` = `359d89d`，与 `origin/main` 完全同步（0 ahead / 0 behind）。2026-12-06 已把 v2.1 Stage 0 基础层的
+    **8 个提交**快进合入并推送：CASP 分割增强、椭圆截面等值冰厚、YOLO11n 检测/分割后端、`ignore_index` 掩码损失、
+    v2.1 Stage 2 消融报告、ADR-0005。
+  - 当前检出分支 `feat/v2.2-baseline-ice-type`，承载 v2.2 计划（真实基线、类型分类提升、工程缺口）的改动。
+  - `feat/dtl-icenet-casp-ellipse` 已完全合入 `master`，不再新增提交。
   - `feat/m0-paths-preflight` 与 `feat/v2-scut-upgrade` 两个分支已删除；其内容（`b708335`、`18d9110`）
     已被 `master` 包含。
 - 远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>。

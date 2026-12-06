@@ -3,8 +3,9 @@
 > 本文件是**硬规则**。
 > 远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>（公开，默认分支 `main`）。
 > 计划依据：`../plans/IMPLEMENTATION_PLAN.md` §9.2、§12、§15（v1.0 归档）；
-> 现行实施计划是工作区根 `../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md`（v2.1），
-> 上一版为 `../plans/电网覆冰智能识别_v2.0-实现计划.md`（v2.0）。两者冲突时以 v2.1 为准。
+> 现行实施计划是工作区根 `../plans/电网覆冰智能识别_v2.2-真实基线与类型分类提升-实现计划.md`（v2.2），
+> 上一版为 `../plans/电网覆冰智能识别_v2.1-性能寻优与DTL-IceNet融合-实现计划.md`（v2.1），
+> 再上一版为 `../plans/电网覆冰智能识别_v2.0-实现计划.md`（v2.0）。冲突时以版本新者为准。
 > `plans/` 是计划唯一真源，`docs/` 不再保留计划副本（见 `../plans/README.md`）。
 > ⚠️ 本机**未安装** pre-commit 钩子，`.github/workflows/` 在本机不执行。
 > 规则靠提交前自己跑 §5 的检查落实，不要假设「CI 会拦」。
@@ -51,9 +52,9 @@ just check     # Windows 推荐：ruff + mypy + pytest（justfile 已适配）
 make check     # 需 Git Bash / WSL 提供 make，本机默认没有 make
 ```
 
-> ⚠️ 2026-11-27 实测：本机 `just check` **失败**。`justfile` 的 `set shell := ["bash", "-c"]`
-> 走 WSL bash，启动报 `Failed to start the systemd user session`，`lint` recipe 退出码 1。
-> 在修好 justfile 之前，用等价命令代替：
+> `just check` 在 Windows 上可用（2026-12-06 实测：ruff、mypy、pytest 退出码均为 0）。
+> 2026-11-27 记录的 WSL bash 启动失败（`Failed to start the systemd user session`）已不再出现。
+> 若再次失败，用等价命令代替：
 >
 > ```bash
 > .venv/Scripts/python.exe -m ruff check src scripts tests

@@ -16,6 +16,10 @@
   data/splits/scut_monitor_v2.jsonl              协议 A 索引（入库锁定）
   data/splits/scut_temporal_v2.jsonl             协议 B 索引（入库锁定）
   artifacts/reports/scut_splits.json             划分统计报告
+  artifacts/reports/scut_shape_vocab.json        四列形状标签的原始取值与英文映射
+
+形状标签：四列各写两个字段——英文映射值（`insulator_shape_h` 等 4 个）与 CSV 原文
+（`*_shape_raw`）。英文映射见 `SHAPE_FIELDS`；出现词表外的取值时构建直接失败。
 """
 
 from __future__ import annotations
@@ -61,6 +65,50 @@ SHAPE_EN = {
     "中部覆冰": "middle",
     "全部覆冰": "all",
 }
+INSULATOR_H_EN = {
+    "两侧覆冰较均匀": "uniform",
+    "覆冰左侧重右侧轻": "left_heavy",
+    "覆冰左侧轻右侧重": "right_heavy",
+    "无覆冰": "none",
+}
+LINE_H_EN = {
+    "近圆形": "near_circular",
+    "多棱形": "polygonal",
+    "片状形": "flake",
+    "多棱针状形": "polygonal_needle",
+    "扇形": "fan",
+    "椭圆形": "elliptical",
+    "无覆冰": "none",
+}
+LINE_V_EN = {
+    "锯齿状": "serrated",
+    "锯形": "saw_shaped",
+    "无覆冰": "none",
+}
+
+# 清单标签字段 → (CSV 列, 英文映射)。词表外的取值直接报错，不静默落成 unknown。
+SHAPE_FIELDS: tuple[tuple[str, str, dict[str, str]], ...] = (
+    ("insulator_shape_h", "InsulatorShapeH", INSULATOR_H_EN),
+    ("insulator_shape_v", "InsulatorShapeV", SHAPE_EN),
+    ("line_shape_h", "LineShapeH", LINE_H_EN),
+    ("line_shape_v", "LineShapeV", LINE_V_EN),
+)
+
+
+def _map_shape(value: Any, mapping: dict[str, str], column: str, rel: str) -> str:
+    key = str(value)
+    if key not in mapping:
+        raise ValueError(f"{column}={key!r} 不在词表中（{rel}），请先补全 {column} 的英文映射")
+    return mapping[key]
+
+
+def shape_vocabulary(df: pd.DataFrame) -> dict[str, dict[str, int]]:
+    """四列形状标签的原始取值计数（按计数降序），用于核对英文映射是否覆盖全部取值。"""
+    out: dict[str, dict[str, int]] = {}
+    for _field, column, _mapping in SHAPE_FIELDS:
+        counts = df[column].astype(str).value_counts()
+        out[column] = {str(k): int(v) for k, v in counts.items()}
+    return out
 
 
 def _is_noise_row(row: Any) -> bool:
@@ -168,6 +216,7 @@ def load_csv(
         "noise_candidates_excluded": noise_excluded,
         "valid_records": len(clean),
         "dedup": dedup_stats,
+        "shape_vocab": {"csv": shape_vocabulary(df), "kept": shape_vocabulary(clean)},
     }
     return clean, stats
 
@@ -177,13 +226,9 @@ def to_records(df: pd.DataFrame) -> list[ManifestRecord]:
     for row in df.itertuples(index=False):
         ts = str(row.Image_Time).replace("/", "-")
         ice_type = ICE_TYPE_EN[str(row.Ice_Type)]
-        labels = {
+        labels: dict[str, Any] = {
             "ice_type": ice_type,
             "ice_type_zh": str(row.Ice_Type),
-            "insulator_shape_h": SHAPE_EN.get(str(row.InsulatorShapeH), "unknown"),
-            "insulator_shape_v": SHAPE_EN.get(str(row.InsulatorShapeV), "unknown"),
-            "line_shape_h": SHAPE_EN.get(str(row.LineShapeH), "unknown"),
-            "line_shape_v": SHAPE_EN.get(str(row.LineShapeV), "unknown"),
             "cleanness": str(row.Cleanness),
             "object_type": str(row.ObjectType),
             "bureau": str(row.Bureau),
@@ -194,6 +239,9 @@ def to_records(df: pd.DataFrame) -> list[ManifestRecord]:
             "near_dup_group": str(row.near_dup_group),
             "noise_candidate": bool(row.noise_candidate),
         }
+        for field, column, mapping in SHAPE_FIELDS:
+            labels[field] = _map_shape(getattr(row, column), mapping, column, str(row.rel_path))
+            labels[f"{field}_raw"] = str(getattr(row, column))
         w = int(row.img_width) if int(row.img_width) > 0 else None
         h = int(row.img_height) if int(row.img_height) > 0 else None
         out.append(
@@ -337,6 +385,23 @@ def main(argv: list[str] | None = None) -> int:
         f"噪声排除 {filter_stats['noise_candidates_excluded']})"
     )
     records = to_records(df)
+
+    vocab_out = PROJ / "artifacts" / "reports" / "scut_shape_vocab.json"
+    vocab_out.parent.mkdir(parents=True, exist_ok=True)
+    vocab_out.write_text(
+        json.dumps(
+            {
+                "n_csv_rows": filter_stats["csv_rows"],
+                "n_kept": filter_stats["valid_records"],
+                "shape_vocab": filter_stats["shape_vocab"],
+                "mappings": {field: mapping for field, _column, mapping in SHAPE_FIELDS},
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    print(f"[split] 形状词表写出 {vocab_out}")
 
     mon_assign = split_monitor(records, seed=args.seed)
     tmp_assign = split_temporal(records)

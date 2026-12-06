@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,13 +30,20 @@ from grid_ice_vision.data.datasets.ice_type import (
     collate,
     load_monitor_roi_table,
 )
-from grid_ice_vision.data.manifest import assert_no_leakage, load_manifest
+from grid_ice_vision.data.manifest import (
+    ManifestRecord,
+    assert_no_leakage,
+    load_manifest,
+    sha256_file,
+)
 from grid_ice_vision.evaluation.ice_type import (
     compute_ice_type_metrics,
     render_calibration_plot,
     render_confusion_heatmap,
     render_error_gallery,
 )
+from grid_ice_vision.evaluation.ice_type.aggregate import group_keys, image_vs_grouped
+from grid_ice_vision.evaluation.regression import REGRESSION_SCHEMA, protocol_entry
 from grid_ice_vision.features.ice_type.backbone import IceTypeBackbone
 from grid_ice_vision.features.ice_type.calibrate import (
     MultiClassTemperatureScaler,
@@ -56,6 +64,33 @@ from grid_ice_vision.training.ice_type.feature_extractor import (
     configure_cpu_threads,
     load_feature_cache,
 )
+
+
+def _manifest_path(cfg: dict[str, Any], protocol: str) -> Path:
+    data_cfg = cfg.get("data", {}) or {}
+    key = "temporal_manifest" if protocol == "temporal_holdout" else "manifest"
+    p = Path(str(data_cfg.get(key, "data/manifests/scut_ice_type_v1.jsonl")))
+    return p if p.is_absolute() else paths.PROJ / p
+
+
+def update_current_metrics(report: dict[str, Any], manifest_sha256: str) -> Path:
+    """把本次 test 结果并入 `artifacts/current_metrics.json`，供 e2e 回归测试比对。
+
+    文件按协议分条目，多次评估不同协议会累加；不是本 schema 的旧文件直接覆盖。
+    """
+    out_path = paths.ARTIFACTS_DIR / "current_metrics.json"
+    current: dict[str, Any] = {"schema": REGRESSION_SCHEMA, "protocols": {}}
+    if out_path.exists():
+        loaded = json.loads(out_path.read_text(encoding="utf-8"))
+        if loaded.get("schema") == REGRESSION_SCHEMA:
+            current = loaded
+    protocols = dict(current.get("protocols") or {})
+    protocols[str(report["protocol"])] = protocol_entry(report, manifest_sha256)
+    current["protocols"] = protocols
+    current["updated"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return out_path
 
 
 def _resolve_model_dir(cfg: dict[str, Any], stage: str, model_dir: str | None) -> Path:
@@ -80,16 +115,16 @@ def _eval_from_cache_or_model(
     protocol: str,
     split: str,
     stage: str,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, list[str]], list[Path]]:
+) -> tuple[
+    np.ndarray, np.ndarray, np.ndarray, dict[str, list[str]], list[Path], list[ManifestRecord]
+]:
+    """返回 (概率, 标签, 质量分, 切片分组, 图像路径, 与概率逐行对齐的清单记录)。"""
     mcfg = yaml.safe_load((model_dir / "model_config.yaml").read_text(encoding="utf-8")) or {}
     temp_d = json.loads((model_dir / "temperature.json").read_text(encoding="utf-8"))
     temp_scaler = MultiClassTemperatureScaler.from_dict(temp_d)
 
     data_cfg = cfg.get("data", {}) or {}
-    manifest_key = "temporal_manifest" if protocol == "temporal_holdout" else "manifest"
-    manifest_path = Path(str(data_cfg.get(manifest_key, "data/manifests/scut_ice_type_v1.jsonl")))
-    if not manifest_path.is_absolute():
-        manifest_path = paths.PROJ / manifest_path
+    manifest_path = _manifest_path(cfg, protocol)
 
     records = [r for r in load_manifest(manifest_path) if r.split == split]
     assert_no_leakage(load_manifest(manifest_path))
@@ -106,12 +141,13 @@ def _eval_from_cache_or_model(
     view_mode = str(mcfg.get("view_mode", data_cfg.get("view_mode", "full")))
     size = int(mcfg.get("image_size", data_cfg.get("image_size", 224)))
     use_roi = view_mode in ("roi", "dual")
-    prefix = f"scut_{protocol}_{size}" + ("_roi" if use_roi else "")
+    tag = str(mcfg.get("feature_tag", "") or "")
+    prefix = f"scut_{protocol}_{size}" + ("_roi" if use_roi else "") + (f"_{tag}" if tag else "")
     feat_dir = Path(str((cfg.get("training", {}) or {}).get("feature_dir", "artifacts/features")))
     if not feat_dir.is_absolute():
         feat_dir = paths.PROJ / feat_dir
     cache_path = feat_dir / f"{prefix}_{split}_features.npz"
-    if not cache_path.exists() and view_mode == "full":
+    if not cache_path.exists() and view_mode == "full" and not tag:
         alt = feat_dir / f"scut_{protocol}_{size}_roi_{split}_features.npz"
         if alt.exists():
             cache_path = alt
@@ -148,7 +184,9 @@ def _eval_from_cache_or_model(
                     "year": [str(v) for v in c["years"].tolist()],
                     "resolution": [str(v) for v in c["resolutions"].tolist()],
                 }
-                return probs, y, q, groups, img_paths
+                by_id = {r.image_id: r for r in valid_recs}
+                row_recs = [by_id[str(v)] for v in c["image_ids"].tolist()]
+                return probs, y, q, groups, img_paths, row_recs
 
     # 直接前向（P3 微调或无缓存时）
     roi_map = (
@@ -170,10 +208,13 @@ def _eval_from_cache_or_model(
     )
     loader = DataLoader(ds, batch_size=16, shuffle=False, num_workers=0, collate_fn=collate)
     provider = str(mcfg.get("provider", "timm"))
+    pool = str(mcfg.get("pool", "gap"))
     backbone = IceTypeBackbone(
         str(mcfg.get("backbone", "mobilenetv3_small_100")),
         provider=provider if provider in ("timm", "torchvision") else "timm",  # type: ignore[arg-type]
         pretrained=(str(mcfg.get("model_kind", "")) == "frozen_sklearn"),
+        pool=pool,  # type: ignore[arg-type]
+        image_size=size if pool != "gap" else None,
     )
 
     q_th = IceTypeQualityThresholds.from_config(cfg)
@@ -217,6 +258,7 @@ def _eval_from_cache_or_model(
             "resolution": resolutions,
         },
         img_paths,
+        list(ds.records),
     )
 
 
@@ -245,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         json.loads((model_dir / "reject_thresholds.json").read_text(encoding="utf-8"))
     )
 
-    probs, y, q_scores, groups, img_paths = _eval_from_cache_or_model(
+    probs, y, q_scores, groups, img_paths, row_records = _eval_from_cache_or_model(
         cfg, model_dir, args.protocol, args.split, args.stage
     )
     rej_mask, rej_reasons = apply_rejection_gate(probs, q_scores, rej_th)
@@ -263,6 +305,10 @@ def main(argv: list[str] | None = None) -> int:
         paths.rel_posix(model_dir) if model_dir.is_relative_to(paths.PROJ) else str(model_dir)
     )
     metrics["reject_thresholds"] = rej_th.to_dict()
+    # 事件级口径（v2.2 T21）：逐图指标会被同终端同一天的近重复帧抬高，两套口径并列报告
+    metrics["aggregation"] = image_vs_grouped(
+        probs, y, group_keys(row_records), len(ICE_TYPE_FOUR_CLASSES)
+    )
 
     out_path = (
         Path(args.out)
@@ -310,6 +356,20 @@ def main(argv: list[str] | None = None) -> int:
             f"接受子集 Macro-F1={rj['accepted_macro_f1']:.4f} ({rj['macro_f1_gain']:+.4f})"
         )
     print(f"[eval] 写出 {out_path}")
+    agg = metrics["aggregation"]
+    print(
+        "[eval] 事件级 Macro-F1: "
+        + " ".join(
+            f"{name}={agg[name]['macro_f1']:.4f}(组 {agg[name]['n']})"
+            for name in ("terminal_day", "terminal_season", "cluster")
+        )
+        + f" | 逐图={agg['image']['macro_f1']:.4f}"
+    )
+    if args.split == "test":
+        current_path = update_current_metrics(
+            metrics, sha256_file(_manifest_path(cfg, args.protocol))
+        )
+        print(f"[eval] 回归指标写出 {paths.rel_posix(current_path)}")
     return 0
 
 

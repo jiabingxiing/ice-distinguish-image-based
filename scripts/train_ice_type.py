@@ -34,6 +34,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--oversample", action="store_true")
     ap.add_argument("--version", default=None)
     ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--backbone", default=None, help="覆盖配置中的 model.backbone")
+    ap.add_argument(
+        "--pool",
+        default=None,
+        choices=["gap", "cls", "token_mean"],
+        help="覆盖配置中的 model.pool；cls 与 token_mean 只适用于 ViT 类骨干",
+    )
+    ap.add_argument(
+        "--feature-tag", default=None, help="特征缓存标签 data.feature_tag，区分不同骨干的缓存"
+    )
+    ap.add_argument(
+        "--drop-lowest",
+        default=None,
+        metavar="CSV",
+        help="标签噪声审计表（audit_label_noise.py 的产出）；给出后只剔除训练集里自置信度最低的行",
+    )
+    ap.add_argument("--drop-ratio", type=float, default=0.05, help="配合 --drop-lowest：剔除比例")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -42,6 +59,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.classifier:
         cfg.setdefault("classifier", {})["type"] = args.classifier
+    if args.backbone:
+        cfg.setdefault("model", {})["backbone"] = args.backbone
+    if args.pool:
+        cfg.setdefault("model", {})["pool"] = args.pool
+    if args.feature_tag is not None:
+        cfg.setdefault("data", {})["feature_tag"] = args.feature_tag
+    if args.drop_lowest:
+        cfg.setdefault("training", {})["drop_lowest"] = {
+            "csv": args.drop_lowest,
+            "ratio": args.drop_ratio,
+        }
     if args.protocol:
         cfg.setdefault("data", {})["protocol"] = args.protocol
     if args.image_size:

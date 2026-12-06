@@ -1,4 +1,6 @@
 # 全链路推理配置 v2.1 性能寻优推荐配置（Stage 2 消融 Pareto 选型）
+# ⚠️ 探索期配置（ADR-0005；v2.2 T15 标注）：本配置启用 YOLO11n（Ultralytics）权重，只用于寻优与对比，
+#    不用于对外交付。对外交付必须能回退到「timm backbone + 自建 GFL 头」链路（configs/model/pipeline.yaml）。
 # 对应消融结论（artifacts/reports/perf_ablation_v21.json）：
 #   - 检测：EXP-D2 YOLO11n-Detect（TTPLA mAP@0.50 = 0.5270 vs GFLHead 0.3259）
 #   - 分割：EXP-S2 UNetLite+CASP（TTPLA exposed Dice = 0.1912, synth mIoU = 0.5143）

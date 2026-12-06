@@ -21,6 +21,11 @@ from grid_ice_vision.data.datasets.ice_type import (
 )
 from grid_ice_vision.data.dedup import cluster_near_duplicates, inspect_image_file
 from grid_ice_vision.data.manifest import ManifestRecord
+from grid_ice_vision.features.ice_type.roi import (
+    IMAGENET_MEAN_BGR,
+    NormalizedRoi,
+    mask_outside_roi,
+)
 
 
 def _write_textured_jpg(path: Path, seed: int = 0, w: int = 120, h: int = 90) -> Path:
@@ -157,3 +162,54 @@ def test_ice_type_augment_preserves_shape() -> None:
     out = aug(img)
     assert out.shape == img.shape
     assert out.dtype == np.uint8
+
+
+def _roi_record(image_id: str, path: Path, camera_id: str) -> ManifestRecord:
+    return ManifestRecord(
+        image_id=image_id,
+        path=path.name,
+        site_id="B1",
+        camera_id=camera_id,
+        weather_event_id="2017",
+        timestamp="2017-01-01 00:00:00",
+        labels={"ice_type": "rime", "bureau": "B1", "ice_season": "2017", "noise_candidate": False},
+    )
+
+
+def test_mask_outside_roi_keeps_expanded_box_and_fills_mean() -> None:
+    img = np.full((100, 200, 3), 200, dtype=np.uint8)
+    roi = NormalizedRoi(monitor_id="M001", x1=0.5, y1=0.5, x2=0.6, y2=0.6)
+
+    out = mask_outside_roi(img, roi, margin=0.5)
+
+    # 保留框：x∈[0.45,0.65]→列 [90,130)，y∈[0.45,0.65]→行 [45,65)
+    assert (out[45:65, 90:130] == 200).all()
+    assert (out[:45] == IMAGENET_MEAN_BGR).all() and (out[65:] == IMAGENET_MEAN_BGR).all()
+    assert (out[:, :90] == IMAGENET_MEAN_BGR).all() and (out[:, 130:] == IMAGENET_MEAN_BGR).all()
+    assert (img == 200).all()  # 入参不被修改
+
+
+def test_roi_zero_mask_feeds_model_but_not_quality(tmp_path: Path) -> None:
+    p = _write_textured_jpg(tmp_path / "a.jpg", seed=3)
+    p2 = _write_textured_jpg(tmp_path / "b.jpg", seed=4)
+    roi_map = {"M001": NormalizedRoi(monitor_id="M001", x1=0.4, y1=0.4, x2=0.6, y2=0.6)}
+    kw = {"root": tmp_path, "image_size": 64, "roi_map": roi_map, "return_bgr": True}
+    masked = IceTypeDataset([_roi_record("a", p, "M001")], mask_mode="roi_zero", **kw)[0]
+    plain = IceTypeDataset([_roi_record("a", p, "M001")], **kw)[0]
+
+    # 120×90 → letterbox 64：图像占第 8–55 行。(行12, 列4) 在图内、ROI 外 → 归一化后约为 0
+    assert masked["image"].shape == plain["image"].shape
+    assert np.abs(masked["image"][:, 12, 4]).max() < 0.03
+    np.testing.assert_array_equal(masked["image"][:, 32, 32], plain["image"][:, 32, 32])
+    assert (masked["image_bgr"][:8] == 114).all()
+    # 质检图保持原图；不屏蔽时不给这个键
+    np.testing.assert_array_equal(masked["quality_bgr"], plain["image_bgr"])
+    assert "quality_bgr" not in plain
+    assert "quality_bgr" in collate([masked])
+
+    # 没有 ROI 的终端不屏蔽
+    no_roi = IceTypeDataset([_roi_record("b", p2, "M002")], mask_mode="roi_zero", **kw)[0]
+    np.testing.assert_array_equal(
+        no_roi["image"], IceTypeDataset([_roi_record("b", p2, "M002")], **kw)[0]["image"]
+    )
+    assert "quality_bgr" not in no_roi

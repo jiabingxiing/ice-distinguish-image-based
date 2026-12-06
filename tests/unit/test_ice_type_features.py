@@ -10,7 +10,7 @@ from sklearn.neural_network import MLPClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC, LinearSVC
 
-from grid_ice_vision.features.ice_type.backbone import IceTypeBackbone
+from grid_ice_vision.features.ice_type.backbone import BackboneConfigError, IceTypeBackbone
 from grid_ice_vision.features.ice_type.classical import (
     ClassicalFeatureConfig,
     classical_feature_dim,
@@ -108,6 +108,28 @@ def test_mobilenetv3_backbone_576_dim_and_unfreeze(provider: str) -> None:
     assert len(groups) == 2
     assert groups[0]["lr"] == pytest.approx(1e-5)
     assert groups[1]["lr"] == pytest.approx(3e-4)
+
+
+def test_token_backbone_pool_modes() -> None:
+    """T22：ViT 类骨干的 CLS、patch 均值与拼接三种取法；拼接必须等于前两者首尾相接。"""
+    kwargs = {"pretrained": False, "image_size": 64}
+    cls = IceTypeBackbone("vit_tiny_patch16_224", pool="cls", **kwargs)  # type: ignore[arg-type]
+    mean = IceTypeBackbone("vit_tiny_patch16_224", pool="token_mean", **kwargs)  # type: ignore[arg-type]
+    both = IceTypeBackbone("vit_tiny_patch16_224", pool="cls+token_mean", **kwargs)  # type: ignore[arg-type]
+    cls.load_state_dict(both.state_dict())
+    mean.load_state_dict(both.state_dict())
+
+    x = torch.randn(2, 3, 64, 64)
+    with torch.no_grad():
+        f_cls, f_mean, f_both = cls(x), mean(x), both(x)
+
+    assert (cls.feature_dim, mean.feature_dim, both.feature_dim) == (192, 192, 384)
+    torch.testing.assert_close(f_both, torch.cat([f_cls, f_mean], dim=1))
+
+
+def test_pool_other_than_gap_requires_token_backbone() -> None:
+    with pytest.raises(BackboneConfigError):
+        IceTypeBackbone("mobilenetv3_small_100", pretrained=False, pool="cls")  # type: ignore[arg-type]
 
 
 def test_sklearn_to_torch_head_numeric_equivalence() -> None:

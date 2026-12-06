@@ -1,0 +1,35 @@
+{
+  "schema": "ice_type_regression_v1",
+  "created": "2026-12-06",
+  "tolerance": 0.02,
+  "source_reports": [
+    "artifacts/reports/ice_type_p2_frozen_monitor_holdout_test.json",
+    "artifacts/reports/ice_type_p2_frozen_temporal_holdout_test.json"
+  ],
+  "protocols": {
+    "monitor_holdout": {
+      "manifest_sha256": "c7f40356a2090d5856ba32c963d5255398d087aafde290d3b38a23fdc670372c",
+      "model_dir": "artifacts/ice_type/v1",
+      "n_samples": 1517,
+      "split": "test",
+      "metrics": {
+        "macro_f1": 0.5539,
+        "balanced_accuracy": 0.5627,
+        "accuracy": 0.5682,
+        "pr_auc_macro": 0.5597
+      }
+    },
+    "temporal_holdout": {
+      "manifest_sha256": "936ad360e3031bb553fc5117463f37129567c5e40f17534d3c6c85dcdc139faf",
+      "model_dir": "artifacts/ice_type/v1",
+      "n_samples": 468,
+      "split": "test",
+      "metrics": {
+        "macro_f1": 0.5985,
+        "balanced_accuracy": 0.6496,
+        "accuracy": 0.6175,
+        "pr_auc_macro": 0.718
+      }
+    }
+  }
+}

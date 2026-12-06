@@ -212,7 +212,9 @@ class SklearnClassifierAdapter:
                 return self._torch_head(torch.as_tensor(feats)).numpy().astype(np.float64)
         z = self.scaler.transform(feats)
         if hasattr(self.classifier, "coef_") and not hasattr(self.classifier, "support_vectors_"):
-            return np.asarray(self.classifier.decision_function(z), dtype=np.float64)
+            logits = np.asarray(self.classifier.decision_function(z), dtype=np.float64)
+            # 二分类的线性模型只给正类的一列分数：补成 [-s, s] 两列，保持 (B, K) 的输出约定
+            return np.stack([-logits, logits], axis=1) if logits.ndim == 1 else logits
         p = np.clip(self.classifier.predict_proba(z), 1e-7, 1.0)
         return np.log(p).astype(np.float64)
 

@@ -17,6 +17,7 @@ from grid_ice_vision.common import paths
 from grid_ice_vision.common.constants import ICE_TYPE_FOUR_CLASSES
 from grid_ice_vision.data.datasets.ice_type import (
     IceTypeDataset,
+    MaskMode,
     ViewMode,
     collate,
     load_monitor_roi_table,
@@ -53,6 +54,7 @@ def extract_split_features(
     pad_value: int = 114,
     view_mode: ViewMode = "full",
     roi_map: dict[str, NormalizedRoi] | None = None,
+    mask_mode: MaskMode = "none",
     batch_size: int = 16,
     num_workers: int = 0,
     exclude_noise_candidates: bool = True,
@@ -71,6 +73,7 @@ def extract_split_features(
         pad_value=pad_value,
         view_mode=view_mode,
         roi_map=roi_map,
+        mask_mode=mask_mode,
         train=False,
         exclude_noise_candidates=exclude_noise_candidates,
         return_bgr=True,
@@ -116,8 +119,10 @@ def extract_split_features(
 
             for idx_b, img_bgr in enumerate(batch["image_bgr"]):
                 roi_bgr = batch["roi_bgr"][idx_b] if "roi_bgr" in batch else None
+                # 背景抑制时质检看原图（数据集给出 `quality_bgr`），特征看屏蔽后的图
+                q_bgr = batch["quality_bgr"][idx_b] if "quality_bgr" in batch else img_bgr
                 q = evaluate_ice_type_quality(
-                    img_bgr, thresholds=quality_thresholds, roi_image_bgr=roi_bgr
+                    q_bgr, thresholds=quality_thresholds, roi_image_bgr=roi_bgr
                 )
                 q_list.append(q.q_image)
                 if extract_classical:
@@ -176,6 +181,163 @@ def load_feature_cache(npz_path: str | Path) -> dict[str, Any]:
     return out
 
 
+SPLITS: tuple[str, ...] = ("train", "val", "test")
+
+
+def cache_stem(protocol: str, image_size: int, tag: str = "") -> str:
+    """特征缓存文件名的主体：`scut_<协议>_<尺寸>[_<标签>]`，文件名是 `<主体>_<split>_features.npz`。
+
+    `tag` 用来区分不同骨干或预处理得到的特征（如 `vits14_cls`），避免互相覆盖。
+    """
+    return f"scut_{protocol}_{image_size}{f'_{tag}' if tag else ''}"
+
+
+def load_cached_protocol(
+    protocol: str,
+    *,
+    manifest_path: str | Path,
+    feature_dir: str | Path,
+    image_size: int = 224,
+    tag: str = "",
+    splits: tuple[str, ...] = SPLITS,
+) -> dict[str, dict[str, Any]]:
+    """读取某协议各 split 的特征 NPZ，并把清单记录按 `image_id` 对齐（v2.2）。
+
+    返回 `{split: {"X": float32 特征, "records": 对齐的清单记录, **NPZ 其余数组}}`。
+    文件名由 `cache_stem()` 给出。没有 `tag` 且缺省文件不存在时，回退到 v1 的双视角缓存
+    `scut_<协议>_<尺寸>_roi_<split>_features.npz`（Temporal 协议只有这一种缓存），
+    同样取全图特征 `X_full`。特征缓存里的 `image_id` 必须全部能在清单里找到，否则报错：
+    缓存与清单不配套时不能静默继续。
+    """
+    by_id = {r.image_id: r for r in load_manifest(manifest_path)}
+    stem = cache_stem(protocol, image_size, tag)
+    out: dict[str, dict[str, Any]] = {}
+    for split in splits:
+        path = Path(feature_dir) / f"{stem}_{split}_features.npz"
+        legacy = Path(feature_dir) / f"scut_{protocol}_{image_size}_roi_{split}_features.npz"
+        if not path.exists() and not tag and legacy.exists():
+            path = legacy
+        cache = load_feature_cache(path)
+        ids = [str(v) for v in cache["image_ids"].tolist()]
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            raise ValueError(
+                f"{protocol}/{split}: 特征缓存里有 {len(missing)} 个 image_id 不在清单中，"
+                "先重抽特征再评估"
+            )
+        out[split] = {
+            **cache,
+            "X": np.asarray(cache["X_full"], dtype=np.float32),
+            "records": [by_id[i] for i in ids],
+        }
+    return out
+
+
+def derive_protocol_cache(
+    src_protocol: str,
+    dst_protocol: str,
+    *,
+    src_manifest: str | Path,
+    dst_manifest: str | Path,
+    feature_dir: str | Path,
+    image_size: int = 224,
+    tag: str = "",
+) -> dict[str, int]:
+    """由一个协议的特征缓存派生另一个协议的缓存（v2.2 T22）。
+
+    两个协议用的是同一批图，只是划分不同。特征只抽一次，这里按目标清单的 split
+    重新分组落盘，省掉一半的抽取时间。源缓存的 `image_id` 集合必须与目标清单的
+    有效记录完全一致，标签也必须逐图相同。
+    """
+    src = load_cached_protocol(
+        src_protocol,
+        manifest_path=src_manifest,
+        feature_dir=feature_dir,
+        image_size=image_size,
+        tag=tag,
+    )
+    dst_records = [
+        r
+        for r in load_manifest(dst_manifest)
+        if not bool(r.labels.get("noise_candidate", False))
+        and str(r.labels.get("ice_type")) in ICE_TYPE_FOUR_CLASSES
+    ]
+    if len(dst_records) != sum(len(v["records"]) for v in src.values()):
+        raise ValueError(
+            f"源缓存共 {sum(len(v['records']) for v in src.values())} 张，"
+            f"目标清单有效记录 {len(dst_records)} 张，无法派生"
+        )
+
+    arrays = {
+        key: np.concatenate([src[sp][key] for sp in SPLITS], axis=0)
+        for key in src[SPLITS[0]]
+        if isinstance(src[SPLITS[0]][key], np.ndarray)
+    }
+    src_ids = [str(v) for v in arrays["image_ids"].tolist()]
+    src_label = {i: int(y) for i, y in zip(src_ids, arrays["y"].tolist(), strict=True)}
+    row_of = {image_id: idx for idx, image_id in enumerate(src_ids)}
+    missing = [r.image_id for r in dst_records if r.image_id not in row_of]
+    if missing:
+        raise ValueError(f"目标清单里有 {len(missing)} 张图不在源缓存中")
+    bad = [
+        r.image_id
+        for r in dst_records
+        if src_label[r.image_id] != ICE_TYPE_FOUR_CLASSES.index(str(r.labels["ice_type"]))
+    ]
+    if bad:
+        raise ValueError(f"有 {len(bad)} 张图的冰型标签在两份清单里不一致")
+
+    stem = cache_stem(dst_protocol, image_size, tag)
+    counts: dict[str, int] = {}
+    for split in SPLITS:
+        rows = [row_of[r.image_id] for r in dst_records if r.split == split]
+        payload = {key: value[rows] for key, value in arrays.items()}
+        save_feature_cache(
+            Path(feature_dir) / f"{stem}_{split}_features.npz",
+            payload,
+            {
+                "split": split,
+                "protocol": dst_protocol,
+                "image_size": image_size,
+                "backbone": (src[SPLITS[0]].get("meta") or {}).get("backbone"),
+                "n_samples": len(rows),
+                "derived_from": src_protocol,
+            },
+        )
+        counts[split] = len(rows)
+    return counts
+
+
+def split_concatenated_cache(
+    feature_dir: str | Path,
+    *,
+    protocol: str,
+    image_size: int,
+    src_tag: str,
+    out_tags: tuple[str, str],
+) -> dict[str, dict[str, int]]:
+    """把 `pool="cls+token_mean"` 一次前向存下的拼接缓存拆成两套缓存（v2.2 T22）。
+
+    前一半列是 CLS，后一半列是 patch 均值。拼接缓存保留不删，占用只有两倍单套大小。
+    """
+    src_stem = cache_stem(protocol, image_size, src_tag)
+    out: dict[str, dict[str, int]] = {tag: {} for tag in out_tags}
+    for split in SPLITS:
+        cache = load_feature_cache(Path(feature_dir) / f"{src_stem}_{split}_features.npz")
+        feats = np.asarray(cache["X_full"], dtype=np.float32)
+        half = feats.shape[1] // 2
+        meta = dict(cache.get("meta") or {})
+        parts = (feats[:, :half], feats[:, half:])
+        for tag, part, pool in zip(out_tags, parts, ("cls", "token_mean"), strict=True):
+            save_feature_cache(
+                Path(feature_dir) / f"{cache_stem(protocol, image_size, tag)}_{split}_features.npz",
+                {**cache, "X_full": np.ascontiguousarray(part)},
+                {**meta, "feature_tag": tag, "pool": pool, "split_from": src_tag},
+            )
+            out[tag][split] = int(part.shape[0])
+    return out
+
+
 def extract_and_cache_features(
     cfg: dict[str, Any],
     *,
@@ -208,6 +370,7 @@ def extract_and_cache_features(
     roi_map = load_monitor_roi_table(
         str(data_cfg.get("roi_csv", "configs/data/monitor_roi_v1.csv"))
     )
+    mask_mode: MaskMode = str(data_cfg.get("mask_mode", "none"))  # type: ignore[assignment]
     exclude_noise = bool(data_cfg.get("exclude_noise_candidates", True))
     batch_size = int(tr_cfg.get("batch_size", 16))
     num_workers = int(tr_cfg.get("num_workers", 0))
@@ -215,6 +378,8 @@ def extract_and_cache_features(
 
     backbone: IceTypeBackbone | None = None
     backbone_name = str(model_cfg.get("backbone", "mobilenetv3_small_100"))
+    pool = str(model_cfg.get("pool", "gap"))
+    tag = str(data_cfg.get("feature_tag", "") or "")
     if extract_cnn:
         provider = str(model_cfg.get("provider", "timm"))
         pretrained = bool(model_cfg.get("pretrained", True))
@@ -223,6 +388,8 @@ def extract_and_cache_features(
             provider=provider,  # type: ignore[arg-type]
             pretrained=pretrained,
             allow_fallback=bool(model_cfg.get("allow_fallback", False)),
+            pool=pool,  # type: ignore[arg-type]
+            image_size=image_size if pool != "gap" else None,
         )
         backbone.freeze_all()
 
@@ -233,7 +400,7 @@ def extract_and_cache_features(
     cls_cfg = ClassicalFeatureConfig.from_config(cfg)
     q_th = IceTypeQualityThresholds.from_config(cfg)
 
-    prefix = f"scut_{protocol}_{image_size}"
+    prefix = cache_stem(protocol, image_size, tag)
     if roi_enabled:
         prefix += "_roi"
     man_label = (
@@ -246,8 +413,12 @@ def extract_and_cache_features(
         "manifest": man_label,
         "image_size": image_size,
         "roi_enabled": roi_enabled,
+        "feature_tag": tag,
+        "mask_mode": mask_mode,
         "threads": threads,
         "backbone": backbone.spec.name if backbone is not None else None,
+        "pool": pool,
+        "feature_dim": int(backbone.feature_dim) if backbone is not None else None,
         "classes": list(ICE_TYPE_FOUR_CLASSES),
         "splits": {},
     }
@@ -265,6 +436,7 @@ def extract_and_cache_features(
             pad_value=pad_value,
             view_mode=view_mode,
             roi_map=roi_map,
+            mask_mode=mask_mode,
             batch_size=batch_size,
             num_workers=num_workers,
             exclude_noise_candidates=exclude_noise,
@@ -278,7 +450,11 @@ def extract_and_cache_features(
             "protocol": protocol,
             "image_size": image_size,
             "roi_enabled": roi_enabled,
+            "feature_tag": tag,
+            "mask_mode": mask_mode,
+            "n_masked": int(data["roi_available"].sum()) if mask_mode != "none" else 0,
             "backbone": backbone.spec.name if backbone is not None else None,
+            "pool": pool,
             "n_samples": len(data["y"]),
             "elapsed_s": data["elapsed_s"],
         }

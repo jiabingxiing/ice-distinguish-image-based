@@ -1,4 +1,7 @@
-"""MobileNetV3-Small 576 维特征提取与末端选择性解冻接口（Plan §3.5）。"""
+"""覆冰类型识别的视觉骨干：MobileNetV3-Small 576 维特征，及更强的冻结特征（v2.2 T22）。
+
+只做前向计算；严禁在本模块内进行磁盘文件读写或环境变量修改。
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,15 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from grid_ice_vision.features.backbone import BackboneSpec, ConvBNAct
+
+PoolMode = Literal["gap", "cls", "token_mean", "cls+token_mean"]
+"""特征取法：`gap` 对末层特征图做全局均值池化（CNN 默认）；`cls` 取 ViT 的 CLS token；
+`token_mean` 对 ViT 的 patch token 取均值；`cls+token_mean` 把两者拼接输出（2 倍维数），
+用于一次前向同时缓存两种特征。后三种只适用于带 token 的骨干。"""
+
+
+class BackboneConfigError(ValueError):
+    """骨干配置错误（例如给 CNN 指定 `pool="cls"`）。不降级到兜底骨干，直接报错。"""
 
 
 class _FallbackConv576(nn.Module):
@@ -50,9 +62,12 @@ class IceTypeBackbone(nn.Module):
         provider: Literal["timm", "torchvision"] = "timm",
         pretrained: bool = False,
         allow_fallback: bool = False,
+        pool: PoolMode = "gap",
+        image_size: int | None = None,
     ) -> None:
         super().__init__()
         self.provider = provider
+        self.pool: PoolMode = pool
         self.spec: BackboneSpec
         self.body: nn.Module
         self.feature_dim: int = 576
@@ -60,13 +75,15 @@ class IceTypeBackbone(nn.Module):
         reason = ""
         if provider == "timm":
             timm_name = _normalize_timm_name(name)
+            kwargs: dict[str, Any] = {"img_size": image_size} if image_size is not None else {}
             try:
                 import timm
 
+                if pool != "gap":
+                    self._init_token_backbone(timm_name, pretrained, pool, kwargs)
+                    return
                 body = timm.create_model(
-                    timm_name,
-                    pretrained=pretrained,
-                    features_only=True,
+                    timm_name, pretrained=pretrained, features_only=True, **kwargs
                 )
                 feat_info: Any = body.feature_info
                 chans = tuple(int(c) for c in feat_info.channels())
@@ -81,6 +98,8 @@ class IceTypeBackbone(nn.Module):
                     pretrained=pretrained,
                 )
                 return
+            except BackboneConfigError:
+                raise
             except Exception as exc:
                 reason = f"timm {type(exc).__name__}: {str(exc)[:200]}"
         elif provider == "torchvision":
@@ -112,6 +131,7 @@ class IceTypeBackbone(nn.Module):
 
         self.body = _FallbackConv576()
         self.feature_dim = 576
+        self.pool = "gap"  # 兜底骨干没有 token，只能走特征图池化
         self.spec = BackboneSpec(
             name="fallback_conv576",
             channels=(32, 96, 256, 576),
@@ -121,6 +141,31 @@ class IceTypeBackbone(nn.Module):
             fallback_reason=reason,
         )
 
+    def _init_token_backbone(
+        self,
+        timm_name: str,
+        pretrained: bool,
+        pool: PoolMode,
+        kwargs: dict[str, Any],
+    ) -> None:
+        """建 `num_classes=0` 的完整模型，特征从输出 token 里取（v2.2 T22）。"""
+        import timm
+
+        body: Any = timm.create_model(timm_name, pretrained=pretrained, num_classes=0, **kwargs)
+        if not (hasattr(body, "forward_features") and hasattr(body, "num_prefix_tokens")):
+            raise BackboneConfigError(
+                f"{timm_name} 不是带 token 的骨干；pool={pool!r} 只适用于 ViT 类模型"
+            )
+        self.body = body
+        self.feature_dim = int(body.num_features) * (2 if pool == "cls+token_mean" else 1)
+        self.spec = BackboneSpec(
+            name=timm_name,
+            channels=(self.feature_dim,),
+            strides=(int(body.patch_embed.patch_size[0]),),
+            is_fallback=False,
+            pretrained=pretrained,
+        )
+
     def extract_map(self, x: Tensor) -> Tensor:
         if self.spec.is_fallback or self.provider == "torchvision":
             return self.body(x)
@@ -128,6 +173,15 @@ class IceTypeBackbone(nn.Module):
         return feats[-1]
 
     def forward_single(self, x: Tensor) -> Tensor:
+        if self.pool != "gap":
+            body: Any = self.body
+            tokens = body.forward_features(x)
+            if self.pool == "cls":
+                return tokens[:, 0]
+            token_mean = tokens[:, body.num_prefix_tokens :].mean(dim=1)
+            if self.pool == "token_mean":
+                return token_mean
+            return torch.cat([tokens[:, 0], token_mean], dim=1)
         fmap = self.extract_map(x)
         return F.adaptive_avg_pool2d(fmap, 1).flatten(1)
 

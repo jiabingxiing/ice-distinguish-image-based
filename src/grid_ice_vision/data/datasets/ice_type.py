@@ -24,9 +24,15 @@ from grid_ice_vision.features.ice_type.roi import (
     NormalizedRoi,
     center_fallback_crop,
     crop_normalized_roi,
+    mask_outside_roi,
 )
 
 ViewMode = Literal["full", "roi", "dual"]
+
+MaskMode = Literal["none", "roi_zero"]
+"""全图视角的背景处理：`none` 不处理；
+`roi_zero` 把 ROI 外扩一圈之外的区域置为 ImageNet 均值色（v2.2 T23）。
+"""
 
 
 def load_monitor_roi_table(csv_path: str | Path) -> dict[str, NormalizedRoi]:
@@ -135,6 +141,7 @@ class IceTypeDataset(Dataset[dict[str, Any]]):
         pad_value: int = 114,
         view_mode: ViewMode = "full",
         roi_map: dict[str, NormalizedRoi] | None = None,
+        mask_mode: MaskMode = "none",
         train: bool = False,
         allow_hflip: bool = False,
         exclude_noise_candidates: bool = True,
@@ -156,6 +163,7 @@ class IceTypeDataset(Dataset[dict[str, Any]]):
         self.pad_value = pad_value
         self.view_mode = view_mode
         self.roi_map = roi_map or {}
+        self.mask_mode = mask_mode
         self.return_bgr = return_bgr
         self.aug = IceTypeAugment(allow_hflip=allow_hflip, seed=seed) if train else None
 
@@ -176,6 +184,13 @@ class IceTypeDataset(Dataset[dict[str, Any]]):
         roi_obj = self.roi_map.get(r.camera_id)
         roi_available = roi_obj is not None
 
+        # 背景抑制只作用于全图视角；没有 ROI 的终端不处理
+        full_src = (
+            mask_outside_roi(img, roi_obj)
+            if self.mask_mode == "roi_zero" and roi_obj is not None
+            else img
+        )
+
         if self.view_mode in ("roi", "dual"):
             roi_raw = (
                 crop_normalized_roi(img, roi_obj)
@@ -188,7 +203,7 @@ class IceTypeDataset(Dataset[dict[str, Any]]):
         else:
             roi_lb = None
 
-        full_raw = self.aug(img) if self.aug is not None else img
+        full_raw = self.aug(full_src) if self.aug is not None else full_src
         full_lb = letterbox(full_raw, self.image_size, pad_value=self.pad_value)
 
         label_str = str(r.labels["ice_type"])
@@ -212,6 +227,9 @@ class IceTypeDataset(Dataset[dict[str, Any]]):
             item["image_bgr"] = full_lb
             if roi_lb is not None:
                 item["roi_bgr"] = roi_lb
+            if full_src is not img:
+                # 质检必须看原图：屏蔽后的平坦区域会把图判成模糊
+                item["quality_bgr"] = letterbox(img, self.image_size, pad_value=self.pad_value)
         return item
 
 
@@ -234,4 +252,6 @@ def collate(batch: list[dict[str, Any]]) -> dict[str, Any]:
         out["image_bgr"] = [b["image_bgr"] for b in batch]
     if "roi_bgr" in batch[0]:
         out["roi_bgr"] = [b["roi_bgr"] for b in batch]
+    if "quality_bgr" in batch[0]:
+        out["quality_bgr"] = [b["quality_bgr"] for b in batch]
     return out

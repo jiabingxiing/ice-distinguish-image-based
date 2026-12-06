@@ -1,5 +1,12 @@
 # -*- coding: utf-8 -*-
-"""生成《数据需求清单_v1.0.xlsx》：3 个 sheet（明细台账 / 缺口汇总 / 许可台账摘要）。"""
+"""生成《数据需求清单_v1.0.xlsx》：3 个 sheet（明细台账 / 缺口汇总 / 许可台账摘要）。
+
+输出位置按脚本位置推导（v2.2 T15 去掉了写死的旧盘符路径）：本文件在
+`<代码仓>/docs/_data_inventory_build/` 下，默认写到工作区根（代码仓的上一级）；
+也可用第一个命令行参数指定输出文件。
+"""
+import sys
+from pathlib import Path
 
 try:
     import openpyxl
@@ -40,7 +47,11 @@ XL_GRAY_BG = xl_color("#F2F2F2")
 thin_side = Side(style="thin", color=XL_BORDER)
 BORDER_ALL = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
-OUT = "D:/NWKYYSJZX/2026年工作/1019 基于图像的电网覆冰、降水类型及程度识别算法/数据需求清单_v1.0.xlsx"
+OUT = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else Path(__file__).resolve().parents[3] / "数据需求清单_v1.0.xlsx"
+)
 TITLE = "数据可行性需求调研 · 数据需求清单 v1.0"
 
 # ---------------------------------------------------------------- 数据定义

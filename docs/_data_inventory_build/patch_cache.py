@@ -6,13 +6,19 @@
 """
 import re
 import shutil
+import sys
 import zipfile
 from collections import defaultdict
 from pathlib import Path
 
 import openpyxl
 
-OUT = Path("D:/NWKYYSJZX/2026年工作/1019 基于图像的电网覆冰、降水类型及程度识别算法/数据需求清单_v1.0.xlsx")
+# 与 build.py 同一个输出位置：默认工作区根，或第一个命令行参数指定的文件
+OUT = (
+    Path(sys.argv[1])
+    if len(sys.argv) > 1
+    else Path(__file__).resolve().parents[3] / "数据需求清单_v1.0.xlsx"
+)
 
 # ---------- 1. 从明细表重算真实值
 wb = openpyxl.load_workbook(OUT)

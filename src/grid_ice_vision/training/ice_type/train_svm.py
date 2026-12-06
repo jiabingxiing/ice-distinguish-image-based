@@ -126,8 +126,12 @@ def train_cached_classifier(
     val_quality_scores: np.ndarray | None = None,
     out_dir: str | Path | None = None,
     extra_meta: dict[str, Any] | None = None,
+    n_classes: int = len(ICE_TYPE_FOUR_CLASSES),
 ) -> dict[str, Any]:
-    """在特征向量上搜索最佳正则化 C 并完成温度标定与三重拒识阈值拟合。"""
+    """在特征向量上搜索最佳正则化 C 并完成温度标定与三重拒识阈值拟合。
+
+    `n_classes` 默认是覆冰四分类；换分类目标时（v2.2 T12 的形状目标）传入该目标的类别数。
+    """
     tcfg = cfg or ClassifierTrainConfig()
     X_tr = np.asarray(X_train, dtype=np.float32)
     y_tr = np.asarray(y_train, dtype=np.int64).ravel()
@@ -151,8 +155,8 @@ def train_cached_classifier(
         adapter = SklearnClassifierAdapter(scaler, clf)
         val_logits = adapter.predict_logits(X_va)
         val_preds = val_logits.argmax(axis=1)
-        mf1 = macro_f1(val_preds, y_va, len(ICE_TYPE_FOUR_CLASSES))
-        bacc = balanced_accuracy(val_preds, y_va, len(ICE_TYPE_FOUR_CLASSES))
+        mf1 = macro_f1(val_preds, y_va, n_classes)
+        bacc = balanced_accuracy(val_preds, y_va, n_classes)
         c_trials.append(
             {"C": float(c_val), "val_macro_f1": round(mf1, 4), "val_bacc": round(bacc, 4)}
         )

@@ -53,6 +53,32 @@ def crop_normalized_roi(
     return np.ascontiguousarray(image_bgr[py1:py2, px1:px2])
 
 
+IMAGENET_MEAN_BGR = (104, 116, 124)
+"""ImageNet 均值色的 BGR uint8 近似。经 `to_chw()` 归一化后约为 0，即「无信息」。"""
+
+
+def mask_outside_roi(
+    image_bgr: np.ndarray,
+    roi: NormalizedRoi,
+    *,
+    margin: float = 0.15,
+    fill: tuple[int, int, int] = IMAGENET_MEAN_BGR,
+) -> np.ndarray:
+    """把 ROI 外的区域置为均值色，抑制终端背景（v2.2 T23）。不修改入参。
+
+    保留框在 ROI 四周各外扩 `margin` 倍 ROI 宽/高，容忍预置位的小偏移。
+    """
+    h, w = image_bgr.shape[:2]
+    rw, rh = roi.x2 - roi.x1, roi.y2 - roi.y1
+    x1 = max(0, round((roi.x1 - margin * rw) * w))
+    y1 = max(0, round((roi.y1 - margin * rh) * h))
+    x2 = min(w, round((roi.x2 + margin * rw) * w))
+    y2 = min(h, round((roi.y2 + margin * rh) * h))
+    out = np.full_like(image_bgr, np.asarray(fill, dtype=image_bgr.dtype))
+    out[y1:y2, x1:x2] = image_bgr[y1:y2, x1:x2]
+    return out
+
+
 def center_fallback_crop(image_bgr: np.ndarray, crop_ratio: float = 0.70) -> np.ndarray:
     """缺失终端 ROI 时的中心保护性裁切（聚焦杆塔/绝缘子常驻中心区）。"""
     h, w = image_bgr.shape[:2]
