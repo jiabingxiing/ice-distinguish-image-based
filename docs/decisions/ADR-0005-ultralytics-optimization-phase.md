@@ -73,7 +73,7 @@ YOLO11n 在精度上高 0.20 mAP，速度快 35%。继续禁止 Ultralytics 会�
 
 若交付前无法剥离 Ultralytics：
 
-1. 检出 `master` 分支（不含 Ultralytics 后端）；
+1. 检出 `main` 分支（不含 Ultralytics 后端）；
 2. 或删除上述 6 个模块 + `pyproject.toml` 的 `ultralytics` 依赖行，跑 `test_license_guard.py` 确认；
 3. 自建链路的精度基线见 `docs/p2_smoke_report.md`（mAP@0.5 0.324）与
    `docs/perf_ablation_v21_report.md`（0.3259）。

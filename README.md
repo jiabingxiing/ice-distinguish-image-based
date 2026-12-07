@@ -169,10 +169,13 @@ configs/regression/   入库的回归基线：只有指标、模型目录与清�
 - `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.2.0`。
 - 服务版本从 `grid_ice_vision.__version__` 读取，与包版本一致。
 - `SCHEMA_VERSION` 保持 `1.0.0`，响应与清单 schema 未发生破坏性变更。
-- **分支现状（2026-12-06 实测）**：
-  - `master` 与 `origin/main` 完全同步（0 ahead / 0 behind）。2026-12-06 已把 v2.1 Stage 0 基础层与 v2.2 的 M1–M3 快进合入并推送。
-  - 当前检出分支为 `master`。v2.2 功能分支 `feat/v2.2-baseline-ice-type` 保留在 `b4f2a1a`。
-  - `feat/dtl-icenet-casp-ellipse` 已完全合入 `master`，不再新增提交。
+- **分支现状（2026-12-07 实测）**：
+  - 本地与远程统一为 `main`，完全同步（0 ahead / 0 behind）。
+  - 2026-12-07 前本地分支名为 `master`、远程默认分支为 `main`，每次推送都要手写 `origin master:main`。
+    现已改名对齐并设置上游追踪，`git push` / `git pull` 不再需要参数。
+  - 2026-12-06 已把 v2.1 Stage 0 基础层与 v2.2 的 M1–M3 快进合入并推送。
+  - v2.2 功能分支 `feat/v2.2-baseline-ice-type` 保留在 `b4f2a1a`。
+  - `feat/dtl-icenet-casp-ellipse` 已完全合入 `main`，不再新增提交。
   - `feat/m0-paths-preflight` 与 `feat/v2-scut-upgrade` 两个分支已删除；其内容（`b708335`、`18d9110`）
-    已被 `master` 包含。
+    已被 `main` 包含。
 - 远程仓库：<https://github.com/jiabingxiing/ice-distinguish-image-based>。
