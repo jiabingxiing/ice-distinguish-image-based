@@ -563,3 +563,138 @@ def test_single_csg_pipeline_state_persists_across_calls(client: TestClient) -> 
     finally:
         pipe.lens_tracker = original_lens
         pipe.alarms = original_alarms
+
+
+def test_multipart_infer_does_not_block_event_loop(client: TestClient) -> None:
+    """`/v1/infer` 的推理必须在线程池里跑，否则会卡住同进程的其它请求。
+
+    断言的是「事件循环可响应」，不断言具体时延：本机 CPU 负载会让绝对耗时抖动。
+    直接驱动 ASGI 应用，避免 TestClient 自己的线程调度掩盖问题。
+    """
+    import threading
+
+    pipe = client.app.state.store["pipeline"]
+    original_run = pipe.run
+    entered = threading.Event()
+    release = threading.Event()
+
+    def _slow_run(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        # 模拟同步推理：足够长，能观察事件循环是否被占住
+        release.wait(timeout=5.0)
+        return original_run(*args, **kwargs)
+
+    img = np.full((160, 200, 3), 120, dtype=np.uint8)
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+    body_png = buf.tobytes()
+    payload = json.dumps(_payload())
+    boundary = "----dsh-boundary"
+    body = (
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="payload"\r\n\r\n'
+            f"{payload}\r\n"
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="image"; filename="test.png"\r\n'
+            "Content-Type: image/png\r\n\r\n"
+        ).encode()
+        + body_png
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/infer",
+        "raw_path": b"/v1/infer",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
+            (b"content-length", str(len(body)).encode()),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+    }
+    messages: list[dict[str, Any]] = []
+
+    async def _receive() -> dict[str, Any]:
+        if not messages:
+            return {"type": "http.request", "body": body, "more_body": False}
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def _send(message: dict[str, Any]) -> None:
+        messages.append(message)
+
+    async def _scenario() -> tuple[int, int]:
+        """返回 (推理窗口内心跳次数, 推理窗口内其它请求完成数)。"""
+        app = client.app
+        ticks = 0
+        done = 0
+        stop = asyncio.Event()
+
+        async def _heartbeat() -> None:
+            nonlocal ticks
+            while not stop.is_set():
+                ticks += 1
+                await asyncio.sleep(0.01)
+
+        async def _ping() -> None:
+            """一个轻量请求：只要事件循环还能调度，它就该很快返回。"""
+            nonlocal done
+            ping_scope = {
+                **scope,
+                "path": "/v1/health",
+                "raw_path": b"/v1/health",
+                "method": "GET",
+                "headers": [],
+            }
+
+            async def _recv() -> dict[str, Any]:
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def _snd(message: dict[str, Any]) -> None:
+                return None
+
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(app(ping_scope, _recv, _snd), timeout=2.0)
+                    done += 1
+                except Exception:
+                    return
+                await asyncio.sleep(0.01)
+
+        heartbeat = asyncio.create_task(_heartbeat())
+        ping = asyncio.create_task(_ping())
+        request_task = asyncio.create_task(app(scope, _receive, _send))
+        for _ in range(500):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set(), "请求没有进入推理阶段"
+        # 推理阻塞窗口：心跳与 ping 都应继续推进
+        ticks_before, done_before = ticks, done
+        await asyncio.sleep(0.15)
+        window_ticks = ticks - ticks_before
+        window_done = done - done_before
+        release.set()
+        await asyncio.wait_for(request_task, timeout=30.0)
+        stop.set()
+        await asyncio.gather(heartbeat, ping)
+        return window_ticks, window_done
+
+    pipe.run = _slow_run  # type: ignore[method-assign]
+    try:
+        window_ticks, window_done = asyncio.run(_scenario())
+        # 0.15 s 内 10 ms 心跳，正常约 15 次；被阻塞时接近 0
+        assert window_ticks >= 5, f"推理期间事件循环只调度了 {window_ticks} 次心跳，说明被阻塞"
+        assert window_done >= 1, "推理期间其它请求无法完成，说明事件循环被阻塞"
+        status = next(m["status"] for m in messages if m["type"] == "http.response.start")
+        assert status == 200
+    finally:
+        release.set()
+        pipe.run = original_run  # type: ignore[method-assign]

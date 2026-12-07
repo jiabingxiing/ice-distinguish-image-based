@@ -382,6 +382,10 @@ def create_app(
             state["metrics"].record((time.perf_counter() - t0) * 1000, False)
             raise
 
+    def _decode_and_run(data: bytes, req: InferenceRequest) -> InferenceResult:
+        """解码与推理都在线程池里跑：两者都是 CPU 密集的同步调用。"""
+        return _run_with_contract_guard(_decode_image(data), req)
+
     @app.post("/v1/infer")
     async def infer(
         image: UploadFile = File(...),  # noqa: B008 - FastAPI 依赖注入惯用法
@@ -397,7 +401,8 @@ def create_app(
             data = await _read_upload_limited(image, CSG_MAX_IMAGE_BYTES)
         except _PayloadTooLargeError as exc:
             raise ServiceError(ErrorCode.BAD_REQUEST, "图像超过 8 MB", 413) from exc
-        return _run_with_contract_guard(_decode_image(data), req).to_json_dict()
+        # 推理耗时约 0.1 s 量级；直接在事件循环里调用会阻塞同进程的其它请求。
+        return (await run_in_threadpool(_decode_and_run, data, req)).to_json_dict()
 
     @app.post("/v1/infer/json")
     def infer_json(body: dict[str, Any]) -> dict[str, Any]:
