@@ -56,3 +56,27 @@
 >
 > 计划引用一律用 `../../plans/<文件名>`（两个 `../`：先出 `docs/`，再出仓根）。
 > 旧的 `../plans/…` 写法已全部修正。
+
+## 文档检查的已知例外
+
+文档结构检查（`documentation-standard` 的 `lint_docs.py`）把「文档正文里出现某个决策编号」
+计为「该文档持有这个编号」。同一个编号出现在 2 个以上文件时，报 `duplicate-id` 错误。
+架构决策之间的互相修订是正常引用，所以下面 3 组报错**已登记为已知例外**，不修改文档，也不修改共享的检查工具。
+下表与检查输出逐项对应。「计入的文件」只列检查实际登记的持有者。
+写在代码块或行内代码里的编号不计入（检查会先屏蔽这些内容），例如 `architecture.md` 的架构图与 2 份模型配置的注释。
+
+| 编号 | 计入的文件（检查输出） | 原因 |
+|---|---|---|
+| 检测器许可决策（`decisions/` 下第 1 份） | `AGENTS.md`、`README.md`、第 1 份决策、第 5 份决策 | 第 5 份决策修订了它的适用范围；交付规则要同时引用两者 |
+| 覆冰类型头冻结决策（`decisions/` 下第 3 份） | `cpu_training_budget.md`、第 3 份决策 | 训练预算表引用它说明类型头为何不启动 |
+| 寻优期放开 Ultralytics 的决策（`decisions/` 下第 5 份） | `AGENTS.md`、`README.md`、`data_license_ledger.md`、第 1 份决策、第 5 份决策 | 许可台账与交付规则都要指向它；第 1 份决策顶部注明自己被它修订 |
+
+判定时间：2026-12-07。除这 3 组外，若检查再报 `duplicate-id`，按新问题处理。
+
+复现命令（在代码仓根目录）：
+
+```powershell
+uv run --no-project --python 3.12 python D:/SharedSkills/documentation-standard/scripts/lint_docs.py . --json artifacts/reports/docs_lint.json
+```
+
+退出码为 1 属于预期（只含上面 3 组）。`links.broken` 必须为 0。
