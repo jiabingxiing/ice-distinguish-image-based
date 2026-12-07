@@ -170,6 +170,31 @@ scope: project
 - 跨划分的近重复簇：Monitor 0 个；Temporal 18 个，其中 1 个同时跨 train/val/test、4 个跨 val/test、13 个跨 train/val
   （共 3,935 簇 / 7,226 图）。Temporal 按年份切分，不做簇锁定，这是该协议的已知缺口。
 - 结论：Monitor 的乐观偏差来自测试集内部的重复帧，不是训练泄漏。后续实验并列报告逐图与簇级两个数字。
+- **Temporal 的逐图偏高不能归因于跨划分簇**。§6.2.1 的簇锁定敏感性分析实测：把这些簇锁死后指标略升，
+  不是下降。Temporal 的逐图与簇级差距（0.1408）来自测试集内部的重复帧，与 Monitor 同理。
+
+#### 6.2.1 簇锁定敏感性分析（2026-12-07）
+
+做法：读同一份清单与同一份特征缓存，把每个 pHash 簇整体归入它多数帧原本所在的 split
+（平票按 train > val > test 优先级），使簇不跨划分；再用同一个 v1 模型在两种划分上各评估一次。
+**不改官方清单，不改变任何基线数字。**
+
+| 协议 | test 图（原 → 簇锁定） | 逐图 Macro-F1 | 终端 × 日 | 终端 × 冰期 | pHash 簇 |
+|---|---|---:|---:|---:|---:|
+| Monitor | 1,517 → 1,517 | 0.5539 → 0.5539 | 0.5535 → 0.5535 | 0.5461 → 0.5461 | 0.5068 → 0.5068 |
+| Temporal | 468 → 459 | 0.5985 → **0.6083** | 0.5437 → 0.5537 | 0.5340 → 0.5390 | 0.4577 → 0.4658 |
+
+读法：
+
+- Monitor 的跨划分簇为 0，锁定前后逐位相同，是脚本正确性的对照。
+- Temporal 共 18 个跨划分簇、96 张图被迁移。锁定后四个口径全部**略升**（+0.0098 / +0.0100 / +0.0050 / +0.0081）。
+- 因此跨划分簇**不是** Temporal 指标偏高的来源。原先「Temporal 逐图偏高来自跨划分簇」的推断不成立，已在上文更正。
+- 逐图与簇级之间 0.1408 的差距，来源是 test 集**内部**的重复帧，与 Monitor 同源。
+- 幅度很小（最大 0.0100），不改变任何采纳结论：v1 的 Temporal 迁移口径仍报 0.5985。
+
+复现：`uv run python scripts/cluster_locked_sensitivity.py --protocol temporal_holdout`，
+输出 `artifacts/reports/cluster_locked_sensitivity_<协议>.json`。单元测试 `tests/unit/test_cluster_locked_sensitivity.py` 锁定两条不变量：
+锁定后没有簇跨划分；无跨划分簇时记录逐条不变。
 
 复现：`uv run python scripts/evaluate_ice_type.py --protocol <协议> --split test --model-dir artifacts/ice_type/v1 --out artifacts/reports/ice_type_p2_frozen_<协议>_test.json`，
 读 JSON 顶层的 `aggregation` 字段。
