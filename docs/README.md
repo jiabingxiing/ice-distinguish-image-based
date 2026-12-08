@@ -33,8 +33,15 @@
 | `annotation_guide.md` | 标注规范（§9 为 SCUT 专家复核任务包） |
 | `api_csg_adapter.md` | 主站适配接口与批量接口的默认契约（字段协议未确认） |
 | `annotation_effort_estimate.md` | 标注工作量实测估算 |
-| `decisions/ADR-*.md` | 架构决策记录 |
-| `model_cards/` | 模型卡片 |
+| `decisions/ADR-0001-detector-license.md` | 检测器不用 Ultralytics，改自建 GFL 头（部分被 ADR-0005 修订） |
+| `decisions/ADR-0002-measurement-tristate.md` | 厚度输出采用三态可信度，而不是「总是给个数」 |
+| `decisions/ADR-0003-ice-type-head-gating.md` | 覆冰类型头（IceTypeGradeNet）冻结，不接线 |
+| `decisions/ADR-0004-ice-type-cpu-unfreeze.md` | SCUT 纯 CPU 覆冰类型末端选择性微调回退与 Shadow 联调治理 |
+| `decisions/ADR-0005-ultralytics-optimization-phase.md` | 放开 Ultralytics 用于算法寻优（修订 ADR-0001 的适用范围） |
+| `model_cards/README.md` | 模型卡目录说明与模板 |
+| `model_cards/ice_type_v1.md` | 覆冰类型四分类纯 CPU 基线模型卡（`ice_type_v1`） |
+| `records/sensitive-branch-cleanup-2026-11-27.md` | 敏感分支清理记录（2026-11-27） |
+| `records/tag-cleanup-2026-12-08.md` | 敏感标签清理记录（2026-12-08） |
 
 ## 实测报告
 

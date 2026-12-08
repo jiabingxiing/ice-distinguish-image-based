@@ -128,11 +128,20 @@ def _write_readme(out_dir: Path, task: str, argv: list[str]) -> None:
     notes = RELABEL_NOTES if task == "relabel" else PRELABEL_NOTES
     body = README.format(
         task=task,
-        command="uv run python " + " ".join([Path(argv[0]).name, *argv[1:]]),
+        command="uv run python " + " ".join([_script_path(argv[0]), *argv[1:]]),
         out_dir=out_dir.as_posix(),
         **notes,
     )
     (out_dir / "README.md").write_text(body, encoding="utf-8")
+
+
+def _script_path(argv0: str) -> str:
+    """脚本路径统一写成 `scripts/<文件名>`。
+
+    只用 `Path(argv0).name` 会丢掉 `scripts/` 前缀，复制出来的命令在仓根目录下跑不起来。
+    写成 `docs/annotation_guide.md` §9.3 的形式：先出 `scripts/`，再跟文件名。
+    """
+    return f"scripts/{Path(argv0).name}"
 
 
 def _copy_images(records: list[ManifestRecord], out_dir: Path, copy: bool) -> dict[str, str]:

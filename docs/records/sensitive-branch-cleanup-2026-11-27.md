@@ -85,3 +85,24 @@ git for-each-ref --format='%(refname:short)' | \
   ForEach-Object { git ls-tree -r --name-only $_ -- data/splits }
 # 期望：所有 ref 均无输出
 ```
+
+> ⚠️ **这条命令只查 ref 的 tip 树，查不到历史**（2026-12-08 修正）。
+> `git ls-tree` 不看旧提交，所以「所有 ref 均无输出」只证明当前树干净，
+> 不能证明历史里没有 `data/splits/*.jsonl`。2026-12-08 就是靠下面的命令发现
+> 标签 `archive/tmp-merged-2026-12-07` 的历史可达敏感内容，见 `tag-cleanup-2026-12-08.md`。
+>
+> 查历史可达性用这两条（任选其一）：
+>
+> ```bash
+> # 每个 ref 的历史里是否有该路径的对象
+> git for-each-ref --format='%(refname:short)' | \
+>   ForEach-Object { git rev-list --objects $_ | Select-String ' data/splits/' }
+> # 期望：所有 ref 均无输出
+>
+> # 列出触碰过该路径的提交（--full-history 会跨合并提交追踪）
+> git log --all --full-history --oneline --name-only -- data/splits
+> # 期望：无输出
+> ```
+>
+> 另需检查标签与 reflog：`git show-ref --tags`（本仓库不留标签）与
+> `git rev-list --reflog --objects | Select-String ' data/splits/'`（reflog 里的旧对象）。

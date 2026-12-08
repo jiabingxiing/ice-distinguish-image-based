@@ -52,15 +52,18 @@ just check     # Windows 推荐：ruff + mypy + pytest（justfile 已适配）
 make check     # 需 Git Bash / WSL 提供 make，本机默认没有 make
 ```
 
-> `just check` 在 Windows 上可用（2026-12-06 实测：ruff、mypy、pytest 退出码均为 0）。
-> 2026-11-27 记录的 WSL bash 启动失败（`Failed to start the systemd user session`）已不再出现。
-> 若再次失败，用等价命令代替：
+> ⚠️ `just check` 在本机**间歇性可用**（2026-12-08 实测 5 次：2 次失败、3 次通过）。
+> 失败原因是 `justfile` 用 `bash -c`，本机 `bash` 解析到 `C:\Windows\system32\bash.exe`（WSL），
+> WSL 启动时偶发 `Failed to start the systemd user session` 与 `UtilAcceptVsock: accept4 failed 110`。
+> 失败时用等价命令代替（2026-12-08 实测全部通过）：
 >
 > ```bash
 > .venv/Scripts/python.exe -m ruff check src scripts tests
 > .venv/Scripts/python.exe -m mypy src
 > .venv/Scripts/python.exe -m pytest tests -q
 > ```
+>
+> ⚠️ 不要用裸 `python`：本机 PATH 上是 Miniconda 3.13.13，`ruff`、`mypy`、`pytest` 均报 `No module named …`。
 
 - 单独跑：`just lint` / `just type` / `just test`。
 - 新增业务阈值 → 同时改 `configs/` 与文档，并在 PR 描述里说明依据。

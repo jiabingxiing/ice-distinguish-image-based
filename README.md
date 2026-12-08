@@ -52,6 +52,11 @@ Linux / macOS 把 `.venv/Scripts/python.exe` 换成 `.venv/bin/python`。
 uv run pytest tests/unit -q
 
 # 全量检查（ruff + mypy + 全部测试）；本机没有 make，用 just
+# ⚠️ just check 在本机间歇性可用（2026-12-08 实测 5 次：2 次失败、3 次通过）；
+#    失败原因是 WSL 偶发启动异常，改用下面三项等价命令（已实测通过）：
+#    .venv/Scripts/python.exe -m ruff check src scripts tests
+#    .venv/Scripts/python.exe -m mypy src
+#    .venv/Scripts/python.exe -m pytest tests -q
 just check
 
 # 合成数据自检：验证几何量算链路（不需要真实数据）
@@ -169,6 +174,9 @@ configs/regression/   入库的回归基线：只有指标、模型目录与清�
 - `pyproject.toml` 与 `src/grid_ice_vision/__init__.py` 的 `__version__` 当前都是 `0.2.0`。
 - 服务版本从 `grid_ice_vision.__version__` 读取，与包版本一致。
 - `SCHEMA_VERSION` 保持 `1.0.0`，响应与清单 schema 未发生破坏性变更。
+- **标签现状（2026-12-08 实测）**：本仓库**不留任何标签**。`git show-ref --tags` 为空。
+  2026-12-07 打的本地标签 `archive/tmp-merged-2026-12-07`（历史可达敏感划分与未脱敏局名）
+  已于 2026-12-08 删除；记录见 `docs/records/tag-cleanup-2026-12-08.md`。
 - **分支现状（2026-12-07 实测）**：
   - 本地与远程统一为 `main`，完全同步（0 ahead / 0 behind）。
   - 2026-12-07 前本地分支名为 `master`、远程默认分支为 `main`，每次推送都要手写 `origin master:main`。

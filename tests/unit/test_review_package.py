@@ -404,6 +404,22 @@ def test_stratified_sampling_rejects_duplicate_ids() -> None:
         stratified_select_test(records, n_target=2)
 
 
+def test_write_readme_command_keeps_scripts_prefix(tmp_path: Path) -> None:
+    """README 里的生成命令必须带 `scripts/` 前缀，否则在仓根目录复制粘贴跑不起来。"""
+    from scripts import export_review_package as export
+
+    out_dir = tmp_path / "relabel"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    argv = ["scripts/export_review_package.py", "--task", "relabel"]
+    export._write_readme(out_dir, "relabel", argv)
+
+    body = (out_dir / "README.md").read_text(encoding="utf-8")
+    assert (
+        "生成命令：`uv run python scripts/export_review_package.py --task relabel`" in body
+    ), body
+
+
 def test_export_prelabel_records_detect_manifest_sha256(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
