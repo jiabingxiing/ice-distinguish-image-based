@@ -75,6 +75,8 @@ if any(part.startswith(".venv") or part == "build" for part in p.parts):
 
 - **说明**：这只修测试的目录排除判据，不放宽 `ultralytics` 的实际审计范围；
   `ALLOWED_ULTRALYTICS` 白名单未改动。
+- **保留理由**：旧备份删除后该用例已能通过，但判据本身是缺陷——任何 `.venv*` 备份目录
+  （如 `.venv.bak-2026…`）都会再次触发同样误报，故保留前缀判定而不是回退成精确匹配。
 
 ### 4.3 `test_external_local_relative_backslashes` 断言比较了两个不同路径（A5 失败）
 
@@ -95,14 +97,28 @@ if any(part.startswith(".venv") or part == "build" for part in p.parts):
   结果 `16 files reformatted, 186 files left unchanged`，A3 转为通过，A2 仍通过。
 - **注意**：这次格式化使 16 个文件的改动进入本次提交。它们是纯格式变更，不含逻辑修改。
 
-## 5. 未改动的项
+## 5. 边界与清理
 
-以下项按计划 §5 的边界**保持原样**：
+按计划 §5 的边界**保持原样**的项：
 
 - `NW_data/`、`data/splits/`、`data/manifests/`：只读数据，未修改。
 - `uv.lock`：未因依赖版本问题改动（`uv sync --locked` 直接通过）。
 - 系统级配置：未使用管理员权限，未改系统目录与启动项。
-- 旧环境备份 `.venv.windows-backup`：**保留**，未删除。是否删除见根 `README.md` 的说明。
+
+旧环境备份 `.venv.windows-backup`：**已于 2026-12-10 按项目负责人指示删除**，回收 1.5 GB。
+
+删除前四项确认全部通过：
+
+| 确认项 | 结果 |
+|---|---|
+| 目标是确切路径（非通配、非父目录） | `readlink -f` 与预期路径逐字符相等 |
+| 无进程占用 | 遍历 `/proc/*/cwd` 与 `cmdline`，命中数 0 |
+| 已有可用替代 | `.venv/bin/python` 为 3.12.3，可 `import grid_ice_vision` |
+| 可随时重建 | `uv.lock` 在位，`uv 0.13.13` 可用 |
+
+删除后复测：`ruff check` 通过、`pytest tests/unit` 685 项通过、`health_check.py` 返回 `ok: true`。
+该备份只是 Windows 版 110 个 `dist-info` 的旧环境，删掉不影响任何代码或数据；
+Windows 端如需重建，在 Windows 上执行一次 `uv sync --locked` 即可。
 
 ## 6. 复现步骤
 
