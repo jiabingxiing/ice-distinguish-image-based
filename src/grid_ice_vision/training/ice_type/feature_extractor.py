@@ -220,9 +220,7 @@ def validate_cache_manifest(
     """NPZ 必须与清单逐图对齐；标签、split 或特征语义变化后必须重抽。"""
     ids = _row_ids(cache)
     if require_x_full and "X_full" not in cache:
-        raise ValueError(
-            f"{protocol}/{split}: 特征缓存缺少 X_full，不能用传统特征代替 CNN 特征"
-        )
+        raise ValueError(f"{protocol}/{split}: 特征缓存缺少 X_full，不能用传统特征代替 CNN 特征")
     for key in ("X_full", "X_roi", "X_classical"):
         if key not in cache:
             continue
@@ -441,13 +439,13 @@ def derive_protocol_cache(
                 "protocol": dst_protocol,
                 "manifest_sha256": sha256_file(dst_manifest),
                 "image_size": image_size,
-            "n_samples": len(rows),
-            "n_loaded": len(rows),
-            "n_selected": len(rows),
-            "n_missing": 0,
-            "feature_dim": int(payload["X_full"].shape[1]),
-            "n_masked": len(rows) if src_meta.get("mask_mode", "none") != "none" else 0,
-            "partial": False,
+                "n_samples": len(rows),
+                "n_loaded": len(rows),
+                "n_selected": len(rows),
+                "n_missing": 0,
+                "feature_dim": int(payload["X_full"].shape[1]),
+                "n_masked": len(rows) if src_meta.get("mask_mode", "none") != "none" else 0,
+                "partial": False,
                 "derived_from": src_protocol,
             },
         )
@@ -694,11 +692,7 @@ def extract_and_cache_features(
                 old_backbone = str(old_meta.get("backbone", ""))
                 old_pool = str(old_meta.get("pool", ""))
                 old_mask = str(old_meta.get("mask_mode", ""))
-                if (
-                    old_backbone != backbone_name
-                    or old_pool != pool
-                    or old_mask != mask_mode
-                ):
+                if old_backbone != backbone_name or old_pool != pool or old_mask != mask_mode:
                     raise ValueError(
                         f"{out_npz}: 旧缓存的骨干、池化或预处理与当前配置不一致，不能合并"
                     )

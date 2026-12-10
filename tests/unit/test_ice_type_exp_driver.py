@@ -182,9 +182,7 @@ def test_reuse_checks_drop_hash_protocol_ratio_and_audit_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     audit = tmp_path / "audit.csv"
-    audit.write_text(
-        "image_id,split,self_confidence\na,train,0.1\nb,train,0.9\n", encoding="utf-8"
-    )
+    audit.write_text("image_id,split,self_confidence\na,train,0.1\nb,train,0.9\n", encoding="utf-8")
     digest = hashlib.sha256(audit.read_bytes()).hexdigest()
     model = _write_reuse_model(
         tmp_path,

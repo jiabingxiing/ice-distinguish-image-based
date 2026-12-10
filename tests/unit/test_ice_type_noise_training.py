@@ -103,9 +103,7 @@ def test_drop_lowest_rejects_duplicate_or_nonfinite_confidence(tmp_path: Path) -
     audit.write_text(text + "tr_low,train,0.5\n", encoding="utf-8")
     with pytest.raises(ValueError, match="重复训练图"):
         keep_rows_excluding_lowest(audit, 0.25, ["tr_low", "tr_mid", "tr_high", "tr_top"])
-    audit.write_text(
-        "image_id,split,self_confidence\na,train,nan\nb,train,0.5\n", encoding="utf-8"
-    )
+    audit.write_text("image_id,split,self_confidence\na,train,nan\nb,train,0.5\n", encoding="utf-8")
     with pytest.raises(ValueError, match="self_confidence"):
         keep_rows_excluding_lowest(audit, 0.5, ["a", "b"])
 
@@ -207,9 +205,7 @@ def _training_fixture(
 def test_drop_lowest_refuses_to_remove_an_entire_class(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _audit, cfg, captured = _training_fixture(
-        tmp_path, monkeypatch, labels=[0, 1, 1, 2, 2, 3, 3]
-    )
+    _audit, cfg, captured = _training_fixture(tmp_path, monkeypatch, labels=[0, 1, 1, 2, 2, 3, 3])
     with pytest.raises(ValueError, match="缺少类别"):
         run_training(cfg, out_dir=tmp_path / "model")
     assert captured == []

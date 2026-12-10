@@ -42,6 +42,7 @@
 | `model_cards/ice_type_v1.md` | 覆冰类型四分类纯 CPU 基线模型卡（`ice_type_v1`） |
 | `records/sensitive-branch-cleanup-2026-11-27.md` | 敏感分支清理记录（2026-11-27） |
 | `records/tag-cleanup-2026-12-08.md` | 敏感标签清理记录（2026-12-08） |
+| `records/ubuntu-migration-2026-12-10.md` | Windows → Ubuntu 24.04 迁移验证记录（A1–A10 全部通过） |
 
 ## 实测报告
 

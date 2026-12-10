@@ -34,16 +34,14 @@
 ## 2. 安装
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/Scripts/python.exe -e ".[dev,serve,deploy]"
+# Ubuntu / macOS（推荐）；Windows 使用同一命令，解释器位于 .venv/Scripts/
+uv sync --locked --python 3.12 --extra dev --extra serve --extra deploy
 ```
 
-Linux / macOS 把 `.venv/Scripts/python.exe` 换成 `.venv/bin/python`。
-
 > 仓库带 `uv.lock`（当前锁 torch 2.15.0 / torchvision 0.29.2 / timm 1.0.31 / numpy 2.5.5）。
-> 本机遗留的 `_editable_impl_grid_ice_vision.pth` 记录的是**当前**绝对路径；
-> 项目整体换盘或换目录后必须先跑 `uv run python scripts/preflight.py` 核对，否则解释器启动失败。
-> 注意用 `uv run` 或 `.venv/Scripts/python.exe`，不要用裸 `python`（本机 PATH 上是 3.13 全局解释器）。
+> 从 Windows 迁移时不要复用复制过来的 `.venv/`：先删除旧环境，再执行上面的 `uv sync`。
+> 项目整体换盘或换目录后必须跑 `uv run python scripts/preflight.py` 核对 editable 与导入来源。
+> 不要用裸 `python`；Ubuntu 下统一使用 `uv run` 或 `.venv/bin/python`。
 
 ## 3. 跑起来
 
@@ -51,13 +49,9 @@ Linux / macOS 把 `.venv/Scripts/python.exe` 换成 `.venv/bin/python`。
 # 单元测试（不需要任何数据与权重）
 uv run pytest tests/unit -q
 
-# 全量检查（ruff + mypy + 全部测试）；本机没有 make，用 just
-# ⚠️ just check 在本机间歇性可用（2026-12-08 实测 5 次：2 次失败、3 次通过）；
-#    失败原因是 WSL 偶发启动异常，改用下面三项等价命令（已实测通过）：
-#    .venv/Scripts/python.exe -m ruff check src scripts tests
-#    .venv/Scripts/python.exe -m mypy src
-#    .venv/Scripts/python.exe -m pytest tests -q
-just check
+# 全量检查（ruff + format check + mypy + 全部测试）
+make check
+# 未安装 make 时可改用：just check
 
 # 合成数据自检：验证几何量算链路（不需要真实数据）
 uv run python scripts/demo_synthetic.py
@@ -83,8 +77,9 @@ uv run python scripts/eval_shape_targets.py --protocol monitor_holdout
 # 标签噪声审计：训练行只在 train 内做折外预测，输出自置信度排序表
 uv run python scripts/audit_label_noise.py --protocol monitor_holdout
 
-# 评估冰型四分类并写出回归指标；再对照入库基线（configs/regression/）跑 e2e 回归
+# 评估冰型四分类并写出回归指标；两个协议都评估后再跑 e2e 回归
 uv run python scripts/evaluate_ice_type.py --protocol monitor_holdout --split test
+uv run python scripts/evaluate_ice_type.py --protocol temporal_holdout --split test
 uv run pytest tests/e2e -q
 
 # 换骨干抽特征。换骨干、换池化或开背景抑制时必须带 --feature-tag，否则脚本拒绝运行

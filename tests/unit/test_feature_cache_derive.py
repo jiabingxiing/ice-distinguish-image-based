@@ -235,7 +235,8 @@ def test_cache_loader_rejects_label_split_and_metadata_drift(tmp_path: Path) -> 
     )
     with pytest.raises(ValueError, match="骨干、池化或预处理"):
         load_feature_cache_with_manifest(
-            path, **{**kw, "expected_meta": {"backbone": "other"}}  # type: ignore[arg-type]
+            path,
+            **{**kw, "expected_meta": {"backbone": "other"}},  # type: ignore[arg-type]
         )
 
 
@@ -316,9 +317,7 @@ class _ToyBackbone:
         pass
 
 
-def _patch_extraction(
-    monkeypatch: pytest.MonkeyPatch, *, value: float
-) -> None:
+def _patch_extraction(monkeypatch: pytest.MonkeyPatch, *, value: float) -> None:
     def fake_extract(records: list[ManifestRecord], **kwargs: object) -> dict[str, object]:
         n = len(records)
         data: dict[str, object] = {
@@ -421,9 +420,7 @@ def test_no_cnn_merge_preserves_cnn_and_validates_old_metadata(
     _patch_extraction(monkeypatch, value=1.0)
     extract_and_cache_features(cfg, splits=("train",))
     _patch_extraction(monkeypatch, value=2.0)
-    extract_and_cache_features(
-        cfg, splits=("train",), extract_classical=True, extract_cnn=False
-    )
+    extract_and_cache_features(cfg, splits=("train",), extract_classical=True, extract_cnn=False)
     merged = load_feature_cache(path)
     assert merged["X_full"][0, 0] == 1.0
     assert merged["X_classical"].shape == (3, 3)

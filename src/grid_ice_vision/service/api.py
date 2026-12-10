@@ -394,9 +394,7 @@ def create_app(
         try:
             req = InferenceRequest(**json.loads(payload))
         except Exception as exc:
-            raise ServiceError(
-                ErrorCode.INVALID_CONTRACT, "请求契约校验失败", 422
-            ) from exc
+            raise ServiceError(ErrorCode.INVALID_CONTRACT, "请求契约校验失败", 422) from exc
         try:
             data = await _read_upload_limited(image, CSG_MAX_IMAGE_BYTES)
         except _PayloadTooLargeError as exc:
@@ -412,9 +410,7 @@ def create_app(
         try:
             InferenceRequest(**body)
         except Exception as exc:
-            raise ServiceError(
-                ErrorCode.INVALID_CONTRACT, "请求契约校验失败", 422
-            ) from exc
+            raise ServiceError(ErrorCode.INVALID_CONTRACT, "请求契约校验失败", 422) from exc
         try:
             raw = base64.b64decode(b64)
         except Exception as exc:
@@ -531,9 +527,7 @@ def create_app(
                 **{**_BATCH_META_DEFAULTS, **{k: v for k, v in meta.items() if v is not None}}
             )
         except Exception as exc:
-            raise ServiceError(
-                ErrorCode.INVALID_CONTRACT, "请求契约校验失败", 422
-            ) from exc
+            raise ServiceError(ErrorCode.INVALID_CONTRACT, "请求契约校验失败", 422) from exc
 
         results: list[dict[str, Any]] = []
         failed: list[dict[str, Any]] = []

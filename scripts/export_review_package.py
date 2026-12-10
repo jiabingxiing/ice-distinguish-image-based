@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -128,8 +129,8 @@ def _write_readme(out_dir: Path, task: str, argv: list[str]) -> None:
     notes = RELABEL_NOTES if task == "relabel" else PRELABEL_NOTES
     body = README.format(
         task=task,
-        command="uv run python " + " ".join([_script_path(argv[0]), *argv[1:]]),
-        out_dir=out_dir.as_posix(),
+        command=shlex.join(["uv", "run", "python", _script_path(argv[0]), *argv[1:]]),
+        out_dir=shlex.quote(out_dir.as_posix()),
         **notes,
     )
     (out_dir / "README.md").write_text(body, encoding="utf-8")
@@ -244,10 +245,7 @@ def export_prelabel(args: argparse.Namespace) -> int:
         return 1
     for seq, rec in enumerate(records, start=1):
         seg = seg_by_id.get(rec.image_id)
-        if (
-            seg is None
-            or not _prelabel_pair_matches(rec, seg)
-        ):
+        if seg is None or not _prelabel_pair_matches(rec, seg):
             print(f"[package] 检测与分割清单第 {seq} 条不对应，拒绝生成任务包")
             return 1
     coco = _subset_coco(

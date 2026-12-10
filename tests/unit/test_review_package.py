@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import shlex
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -415,9 +416,25 @@ def test_write_readme_command_keeps_scripts_prefix(tmp_path: Path) -> None:
     export._write_readme(out_dir, "relabel", argv)
 
     body = (out_dir / "README.md").read_text(encoding="utf-8")
-    assert (
-        "生成命令：`uv run python scripts/export_review_package.py --task relabel`" in body
-    ), body
+    assert "生成命令：`uv run python scripts/export_review_package.py --task relabel`" in body, body
+
+
+def test_write_readme_quotes_paths_with_spaces(tmp_path: Path) -> None:
+    from scripts import export_review_package as export
+
+    out_dir = tmp_path / "package with spaces" / "relabel"
+    out_dir.mkdir(parents=True)
+    argv = ["scripts/export_review_package.py", "--task", "relabel", "--out", "package with spaces"]
+    export._write_readme(out_dir, "relabel", argv)
+
+    body = (out_dir / "README.md").read_text(encoding="utf-8")
+    command_line = next(line for line in body.splitlines() if line.startswith("生成命令："))
+    command = command_line.removeprefix("生成命令：").strip("`")
+    assert shlex.split(command) == ["uv", "run", "python", *argv]
+
+    env_line = next(line for line in body.splitlines() if "LOCAL_FILES_DOCUMENT_ROOT=" in line)
+    assignment = env_line.strip().removesuffix("label-studio start").strip()
+    assert shlex.split(assignment) == [f"LOCAL_FILES_DOCUMENT_ROOT={out_dir.as_posix()}"]
 
 
 def test_export_prelabel_records_detect_manifest_sha256(
@@ -530,7 +547,6 @@ def test_unfinished_prelabel_review_stays_unreviewed(
     assert [(a["image_id"], a["reviewed"]) for a in merged["annotations"]] == [(2, False)]
 
 
-
 def test_export_prelabel_logs_no_manifest_identifiers(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -595,9 +611,7 @@ def test_import_prelabel_rejects_mismatched_package(
 
     # 任务包只导出 COCO 前 n_selected 张图；回收也只处理这部分
     larger_coco = _coco()
-    larger_coco["images"].append(
-        {"id": 4, "file_name": "d.jpg", "width": 200, "height": 100}
-    )
+    larger_coco["images"].append({"id": 4, "file_name": "d.jpg", "width": 200, "height": 100})
     coco_path.write_text(json.dumps(larger_coco), encoding="utf-8")
     index["coco_sha256"] = sha256_file(coco_path)
     index_path.write_text(json.dumps(index), encoding="utf-8")

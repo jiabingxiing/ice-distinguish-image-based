@@ -30,7 +30,8 @@ scope: project
 
 **质量门禁（2026-11-25 复测，torch 2.15.0+cpu）**：`ruff check` 通过；`mypy --strict` 68 文件通过；
 `pytest` **437 passed / 2 skipped**（skip 的是缺 `artifacts/baseline.json` 的 e2e 回归）。
-注意 `ruff format --check` 目前**不通过**（16 个文件待格式化），与 `ruff check` 无关。
+注意 `ruff format --check` 当时**不通过**（16 个文件待格式化），与 `ruff check` 无关。
+2026-12-10 的 Ubuntu 24.04 迁移已执行 `ruff format src scripts tests`，该项现已通过；详见 [`records/ubuntu-migration-2026-12-10.md`](records/ubuntu-migration-2026-12-10.md)。
 
 ---
 

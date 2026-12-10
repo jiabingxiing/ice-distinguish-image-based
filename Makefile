@@ -1,16 +1,15 @@
 # grid-ice-vision —— 常用命令入口
-# Windows 下请用 `make PY=.venv/Scripts/python.exe` 或在 Git Bash 中运行
+# Ubuntu/macOS 默认使用 .venv/bin/python；Windows 可覆盖：
+#   make PY=.venv/Scripts/python.exe check
 
 PY ?= .venv/bin/python
-RUFF ?= .venv/bin/ruff
-MYPY ?= .venv/bin/mypy
 
-.PHONY: help install check lint fmt type test test-unit test-integration test-e2e \
+.PHONY: help install check lint format-check fmt type test test-unit test-integration test-e2e \
         demo validate export serve clean
 
 help:
-	@echo "install            安装依赖（含 dev/serve/deploy）"
-	@echo "check              ruff + mypy + 全部测试（提交前必跑）"
+	@echo "install            按 uv.lock 安装依赖（含 dev/serve/deploy）"
+	@echo "check              ruff + format check + mypy + 全部测试（提交前必跑）"
 	@echo "lint / fmt         ruff 检查 / 格式化"
 	@echo "type               mypy 类型检查"
 	@echo "test               全部测试"
@@ -20,20 +19,23 @@ help:
 	@echo "serve              启动服务"
 
 install:
-	uv pip install --python $(PY) -e ".[dev,serve,deploy]"
+	uv sync --locked --extra dev --extra serve --extra deploy
 
-check: lint type test
+check: lint format-check type test
 	@echo "✓ 全部检查通过"
 
 lint:
-	$(RUFF) check src scripts tests
+	$(PY) -m ruff check src scripts tests
+
+format-check:
+	$(PY) -m ruff format --check src scripts tests
 
 fmt:
-	$(RUFF) format src scripts tests
-	$(RUFF) check src scripts tests --fix
+	$(PY) -m ruff format src scripts tests
+	$(PY) -m ruff check src scripts tests --fix
 
 type:
-	$(MYPY) src
+	$(PY) -m mypy src
 
 test:
 	$(PY) -m pytest tests -q
@@ -52,11 +54,11 @@ demo:
 
 MANIFEST ?= data/manifests/icing_v1.jsonl
 validate:
-	$(PY) scripts/validate_dataset.py --manifest $(MANIFEST)
+	$(PY) scripts/validate_dataset.py --manifest "$(MANIFEST)"
 
 TASK ?= seg
 export:
-	$(PY) scripts/export_onnx.py --task $(TASK)
+	$(PY) scripts/export_onnx.py --task "$(TASK)"
 
 serve:
 	$(PY) -m grid_ice_vision.cli serve

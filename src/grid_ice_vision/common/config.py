@@ -13,8 +13,10 @@ from typing import Any
 
 import yaml
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-CONFIG_DIR = PROJECT_ROOT / "configs"
+from grid_ice_vision.common import paths
+
+PROJECT_ROOT = paths.PROJ
+CONFIG_DIR = paths.CONFIG_DIR
 
 DEFAULT_HF_ENDPOINT = "https://hf-mirror.com"
 
@@ -50,7 +52,10 @@ def configure_torch_cache(cache_dir: str | Path | None = None) -> Path:
 
 def resolve_config_path(path: str | Path) -> Path:
     """解析配置路径：绝对路径原样；相对路径依次尝试 configs/ 与项目根。"""
-    p = Path(path)
+    raw = str(path)
+    p = paths.native_path(raw)
+    if paths.is_host_absolute(raw) and not p.is_absolute():
+        raise ValueError(f"配置路径是其他平台的绝对路径，当前系统无法解析：{raw}")
     if p.is_absolute():
         return p
     for cand in (CONFIG_DIR / p, PROJECT_ROOT / p, Path.cwd() / p):

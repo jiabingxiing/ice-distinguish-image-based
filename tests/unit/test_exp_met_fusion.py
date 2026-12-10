@@ -288,9 +288,10 @@ def test_main_writes_json_and_summary(
 
 def test_run_fusion_accepts_matching_overrides(tmp_path: Path) -> None:
     mcfg = {"feature_tag": "toy", "image_size": 224}
-    assert fusion._validate_overrides(
-        mcfg, cfg={}, feature_tag="toy", image_size=224
-    ) == ("toy", 224)
+    assert fusion._validate_overrides(mcfg, cfg={}, feature_tag="toy", image_size=224) == (
+        "toy",
+        224,
+    )
     assert fusion._validate_overrides(mcfg, cfg={}, feature_tag=None, image_size=None) == (
         "toy",
         224,

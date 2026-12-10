@@ -35,6 +35,12 @@ class ManifestRecord(BaseModel):
     width: int | None = None
     height: int | None = None
 
+    @field_validator("path")
+    @classmethod
+    def _normalize_path(cls, v: str) -> str:
+        """清单路径统一为 POSIX 分隔符，兼容 Windows 时期写出的反斜杠路径。"""
+        return v.replace("\\", "/")
+
     @field_validator("split")
     @classmethod
     def _check_split(cls, v: str) -> str:

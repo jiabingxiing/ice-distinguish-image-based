@@ -142,9 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     feat_dir = _under_proj(str(tr_cfg.get("feature_dir", "artifacts/features")))
 
     base_cfg = ClassifierTrainConfig.from_config(cfg)
-    c_grid = (
-        tuple(float(v) for v in args.c_grid.split(",")) if args.c_grid else base_cfg.c_grid
-    )
+    c_grid = tuple(float(v) for v in args.c_grid.split(",")) if args.c_grid else base_cfg.c_grid
 
     assert_no_leakage(load_manifest(manifest_path))
     feats = load_cached_protocol(

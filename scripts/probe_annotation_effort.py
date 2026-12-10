@@ -14,7 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-PROJ = Path(__file__).resolve().parents[2]
+PROJ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJ / "src"))
 
 from grid_ice_vision.common import paths  # noqa: E402

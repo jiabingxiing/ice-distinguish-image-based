@@ -179,9 +179,7 @@ def _validate_overrides(
 ) -> tuple[str, int]:
     """要求命令行覆盖与模型配置一致；不一致时拒绝执行。"""
     model_tag = str(mcfg.get("feature_tag", "") or "")
-    model_size = int(
-        mcfg.get("image_size", (cfg.get("data", {}) or {}).get("image_size", 224))
-    )
+    model_size = int(mcfg.get("image_size", (cfg.get("data", {}) or {}).get("image_size", 224)))
     if feature_tag is not None and feature_tag != model_tag:
         raise ValueError("--feature-tag 与 model_config.yaml 不一致，拒绝使用不同缓存")
     if image_size is not None and image_size != model_size:
@@ -199,9 +197,7 @@ def run_fusion(
 ) -> dict[str, Any]:
     """固定执行顺序：读取视觉 val/test -> 对齐 CSV -> val fit -> test eval。"""
     mcfg = yaml.safe_load((model_dir / "model_config.yaml").read_text(encoding="utf-8")) or {}
-    tag, size = _validate_overrides(
-        mcfg, cfg=cfg, feature_tag=feature_tag, image_size=image_size
-    )
+    tag, size = _validate_overrides(mcfg, cfg=cfg, feature_tag=feature_tag, image_size=image_size)
     stage = str(mcfg.get("stage", "p2_frozen"))
     threads = int((cfg.get("training", {}) or {}).get("cpu_threads", 8))
     if threads <= 0:
@@ -310,9 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     model_dir = _resolve_model_dir(cfg, args.stage, args.model_dir)
     mcfg = yaml.safe_load((model_dir / "model_config.yaml").read_text(encoding="utf-8")) or {}
-    _validate_overrides(
-        mcfg, cfg=cfg, feature_tag=args.feature_tag, image_size=args.image_size
-    )
+    _validate_overrides(mcfg, cfg=cfg, feature_tag=args.feature_tag, image_size=args.image_size)
     report = run_fusion(
         cfg=cfg,
         model_dir=model_dir,

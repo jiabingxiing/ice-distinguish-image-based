@@ -125,9 +125,7 @@ def import_relabel(path: Path, rows: list[dict[str, str]], answer_key: Path | No
     return 0
 
 
-def _prelabel_pair_matches(
-    detect: ManifestRecord, seg: ManifestRecord
-) -> bool:
+def _prelabel_pair_matches(detect: ManifestRecord, seg: ManifestRecord) -> bool:
     return (
         detect.path == seg.path
         and detect.camera_id == seg.camera_id
@@ -195,8 +193,7 @@ def import_prelabel(path: Path, rows: list[dict[str, str]], index_path: Path | N
     unknown = {row["image_id"] for row in rows if row["image_id"] not in known_ids}
     if unknown:
         print(
-            f"[import] 有 {len(unknown)} 条标注的 image_id 不在任务包中，"
-            "请核对是否混入了其他任务包"
+            f"[import] 有 {len(unknown)} 条标注的 image_id 不在任务包中，请核对是否混入了其他任务包"
         )
         return 1
 

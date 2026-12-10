@@ -1,0 +1,19 @@
+* text=auto eol=lf
+
+# Binary assets: never normalize or merge as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.zip binary
+*.pt binary
+*.pth binary
+*.ckpt binary
+*.onnx binary
+*.engine binary
+*.npz binary
+*.joblib binary

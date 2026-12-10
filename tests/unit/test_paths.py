@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from grid_ice_vision.common import paths
@@ -57,6 +59,17 @@ def test_rel_posix_converts_backslashes() -> None:
     assert paths.rel_posix("data\\processed\\x.jpg") == "data/processed/x.jpg"
 
 
+def test_rel_posix_converts_mixed_separators() -> None:
+    assert paths.rel_posix("data\\processed/x.jpg") == "data/processed/x.jpg"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows 盘符/UNC 在 Windows 上是本机绝对路径")
+@pytest.mark.parametrize("value", [r"C:\old\data\x.jpg", r"\\server\share\data\x.jpg"])
+def test_rel_posix_rejects_foreign_absolute_on_posix(value: str) -> None:
+    with pytest.raises(ValueError, match="其他平台的绝对路径"):
+        paths.rel_posix(value)
+
+
 def test_rel_posix_absolutizes_path_under_proj() -> None:
     inside = paths.PROJ / "data" / "processed" / "x.jpg"
     assert paths.rel_posix(inside) == "data/processed/x.jpg"
@@ -78,6 +91,11 @@ def test_rel_posix_rejects_outside_absolute(tmp_path) -> None:
 
 def test_resolve_legacy_relative_existing() -> None:
     p = paths.resolve_legacy("configs/paths.example.yaml")
+    assert p == (paths.PROJ / "configs" / "paths.example.yaml").resolve()
+
+
+def test_resolve_legacy_relative_backslashes() -> None:
+    p = paths.resolve_legacy(r"configs\paths.example.yaml")
     assert p == (paths.PROJ / "configs" / "paths.example.yaml").resolve()
 
 
@@ -113,6 +131,16 @@ def test_external_env_wins(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     data.mkdir()
     monkeypatch.setenv("GX_SCUT_ROOT", str(data))
     assert paths.external("SCUT_ROOT") == data.resolve()
+
+
+def test_external_local_relative_backslashes(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    # paths.local.yaml 里写的是 external\data，native_path 会把它拆成 external/data；
+    # 目录名必须与此一致，否则断言比较的是两个不同路径。
+    target = tmp_path / "external" / "data"
+    target.mkdir(parents=True)
+    monkeypatch.setattr(paths, "PROJ", tmp_path)
+    monkeypatch.setattr(paths, "_load_local_map", lambda: {"SCUT_ROOT": r"external\data"})
+    assert paths.external("SCUT_ROOT") == target.resolve()
 
 
 def test_external_env_missing_dir_raises(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

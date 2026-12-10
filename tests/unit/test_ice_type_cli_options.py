@@ -92,9 +92,7 @@ def _patch_train(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return seen
 
 
-def test_shape_targets_default_per_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shape_targets_default_per_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     out_path, used_classifiers = _patch_shape_inputs(tmp_path, monkeypatch)
     report = json.loads(out_path.read_text(encoding="utf-8"))
     expected = {

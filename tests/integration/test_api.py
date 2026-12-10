@@ -175,9 +175,7 @@ def test_csg_infer_rejects_uuid_path_traversal_with_evidence(
     client: TestClient, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     evidence = tmp_path / "evidence"
-    monkeypatch.setattr(
-        client.app.state.store["pipeline"].cfg, "evidence_dir", str(evidence)
-    )
+    monkeypatch.setattr(client.app.state.store["pipeline"].cfg, "evidence_dir", str(evidence))
     response = client.post("/api/v1/csg/infer", json=_csg_body(uuid="../escaped"))
     assert response.status_code == 422
     assert response.json()["code"] == 1005
@@ -359,7 +357,8 @@ def test_csg_infer_stream_limit_blocks_unknown_length() -> None:
     api.CSG_MAX_REQUEST_BYTES = 16
     try:
         endpoint = next(
-            route.endpoint for route in api.create_app(pipeline=None).routes
+            route.endpoint
+            for route in api.create_app(pipeline=None).routes
             if getattr(route, "path", None) == "/api/v1/csg/infer"
         )
         response = asyncio.run(endpoint(request))
@@ -375,9 +374,7 @@ def test_csg_annotation_generation_failure_keeps_result(
     def _fail(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("PRIVATE_IMAGE_ID_SHOULD_NOT_APPEAR")
 
-    monkeypatch.setattr(
-        "grid_ice_vision.application.pipeline.annotate_result", _fail
-    )
+    monkeypatch.setattr("grid_ice_vision.application.pipeline.annotate_result", _fail)
     r = client.post("/api/v1/csg/infer", json=_csg_body())
     assert r.status_code == 200, r.text
     out = r.json()
@@ -502,9 +499,7 @@ def test_batch_oversized_image_fails_only_that_item(
     out = r.json()
     assert [item["index"] for item in out["results"]] == [0, 2]
     assert out["results"][0]["result"]["image_id"] == "small"
-    assert out["failed"] == [
-        {"index": 1, "error": "image_too_large", "message": "图像超过 8 MB"}
-    ]
+    assert out["failed"] == [{"index": 1, "error": "image_too_large", "message": "图像超过 8 MB"}]
 
 
 def test_batch_pipeline_state_is_isolated_per_image(client: TestClient) -> None:

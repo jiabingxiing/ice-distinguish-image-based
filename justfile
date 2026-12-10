@@ -15,12 +15,15 @@ default:
     @just --list
 
 install:
-    uv pip install --python {{py}} -e ".[dev,serve,deploy]"
+    uv sync --locked --extra dev --extra serve --extra deploy
 
-check: lint type test
+check: lint format-check type test
 
 lint:
     {{py}} -m ruff check src scripts tests
+
+format-check:
+    {{py}} -m ruff format --check src scripts tests
 
 fmt:
     {{py}} -m ruff format src scripts tests
@@ -36,10 +39,10 @@ demo:
     {{py}} scripts/demo_synthetic.py
 
 validate manifest="data/manifests/icing_v1.jsonl":
-    {{py}} scripts/validate_dataset.py --manifest {{manifest}}
+    {{py}} scripts/validate_dataset.py --manifest "{{manifest}}"
 
 export task="seg":
-    {{py}} scripts/export_onnx.py --task {{task}}
+    {{py}} scripts/export_onnx.py --task "{{task}}"
 
 serve:
     {{py}} -m grid_ice_vision.cli serve

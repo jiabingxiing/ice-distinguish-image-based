@@ -117,9 +117,7 @@ def test_train_confidence_is_invariant_to_eval_label_flips() -> None:
     rng.shuffle(groups)
     split_of = np.array(["train", "val", "test"])[np.arange(len(y)) % 3]
     train = split_of == "train"
-    baseline, _, fold = confidence_by_split(
-        X, y, groups, split_of, n_splits=5, n_classes=4
-    )
+    baseline, _, fold = confidence_by_split(X, y, groups, split_of, n_splits=5, n_classes=4)
     changed = y.copy()
     changed[~train] = (changed[~train] + 1) % 4
     after, _, after_fold = confidence_by_split(

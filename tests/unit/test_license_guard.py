@@ -27,7 +27,8 @@ PATTERN = re.compile(r"^\s*(?:import|from)\s+ultralytics", re.MULTILINE)
 def test_ultralytics_only_in_audited_modules() -> None:
     offenders = []
     for p in ROOT.rglob("*.py"):
-        if ".venv" in p.parts or "build" in p.parts:
+        # 迁移期的旧环境备份（.venv.windows-backup 等）同样是第三方站点包，必须跳过
+        if any(part.startswith(".venv") or part == "build" for part in p.parts):
             continue
         if p.resolve() in ALLOWED_ULTRALYTICS:
             continue

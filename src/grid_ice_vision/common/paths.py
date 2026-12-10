@@ -86,6 +86,18 @@ def is_host_absolute(path: str | Path) -> bool:
     return bool(_HOST_ABS.match(str(path)))
 
 
+def native_path(path: str | Path) -> Path:
+    """把跨平台相对路径规范化为当前系统的 ``Path``。
+
+    项目约定反斜杠也是分隔符，因此相对路径先统一成 ``/``；Windows 盘符与
+    UNC 路径仍保留原样，由调用方按“当前平台绝对路径”或“历史路径”处理。
+    """
+    raw = str(path)
+    if is_host_absolute(raw):
+        return Path(raw)
+    return Path(raw.replace("\\", "/"))
+
+
 def rel_posix(path: str | Path, *, base: Path | None = None) -> str:
     """转为相对项目根的 POSIX 路径，用于 manifest 与配置文件落盘。
 
@@ -93,9 +105,16 @@ def rel_posix(path: str | Path, *, base: Path | None = None) -> str:
       外部盘符路径写进入库文件，迁移后必然失效）。
     - 已是相对路径 → 规范化为 POSIX 分隔符。
     """
-    p = Path(path)
+    raw = str(path)
+    p = native_path(raw)
     root = (base or PROJ).resolve()
-    if p.is_absolute():
+    if is_host_absolute(raw):
+        # 在 POSIX 上 Windows 盘符/UNC 不是绝对路径；不能让它绕过项目边界检查。
+        if not p.is_absolute():
+            raise ValueError(
+                f"禁止把其他平台的绝对路径写入清单/配置：{raw}（项目根 {root}）。"
+                "请在 configs/paths.local.yaml 中登记外部目录，清单内只存相对路径。"
+            )
         try:
             return p.resolve().relative_to(root).as_posix()
         except ValueError as exc:
@@ -116,7 +135,7 @@ def resolve_legacy(path: str | Path, *, must_exist: bool = True) -> Path:
     `must_exist=False` 时只做重锚计算，不校验存在性（用于生成报告）。
     """
     raw = str(path)
-    p = Path(raw)
+    p = native_path(raw)
     if not is_host_absolute(raw):
         cand = (PROJ / p).resolve() if not p.is_absolute() else p.resolve()
         if must_exist and not cand.exists():
@@ -165,14 +184,23 @@ def external(key: str, *, must_exist: bool = True) -> Path:
     """
     env = os.environ.get(f"{_ENV_PREFIX}{key}")
     if env:
-        p = Path(env).expanduser()
+        p = native_path(env).expanduser()
+        if is_host_absolute(env) and not p.is_absolute():
+            raise ExternalDataMissingError(
+                f"环境变量 {_ENV_PREFIX}{key}={env} 是其他平台的绝对路径，当前系统无法解析。"
+            )
         if p.exists() or not must_exist:
             return p.resolve() if p.exists() else p
         raise ExternalDataMissingError(f"环境变量 {_ENV_PREFIX}{key}={env} 指向的目录不存在。")
 
     local = _load_local_map()
     if local.get(key):
-        p = Path(str(local[key])).expanduser()
+        raw = str(local[key])
+        p = native_path(raw).expanduser()
+        if is_host_absolute(raw) and not p.is_absolute():
+            raise ExternalDataMissingError(
+                f"{local_paths_file().name} 中 {key}={raw} 是其他平台的绝对路径，当前系统无法解析。"
+            )
         if not p.is_absolute():
             p = PROJ / p
         if p.exists() or not must_exist:
@@ -212,6 +240,6 @@ def scut_csv(*, must_exist: bool = True) -> Path:
 
 def ensure_dir(path: str | Path) -> Path:
     """创建目录并返回（副作用集中在此，便于调用方审计）。"""
-    p = Path(path)
+    p = native_path(path)
     p.mkdir(parents=True, exist_ok=True)
     return p

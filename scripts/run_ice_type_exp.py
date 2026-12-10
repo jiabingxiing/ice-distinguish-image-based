@@ -235,9 +235,7 @@ def main(argv: list[str] | None = None) -> int:
         if model_dir not in trained:
             if model_dir.exists():
                 if not args.skip_train:
-                    raise ValueError(
-                        f"实验模型目录已存在：{model_dir}；复用请显式加 --skip-train"
-                    )
+                    raise ValueError(f"实验模型目录已存在：{model_dir}；复用请显式加 --skip-train")
                 if not _model_ready(model_dir):
                     raise ValueError(f"待复用模型不完整：{model_dir}")
                 model_protocol = "monitor_holdout" if suffix == "temporal_transfer" else protocol

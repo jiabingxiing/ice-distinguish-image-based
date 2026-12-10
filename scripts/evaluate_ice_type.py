@@ -253,9 +253,7 @@ def _eval_from_cache_or_model(
                 y_all.append(batch["label"].numpy().astype(np.int64))
                 for ib, bgr in enumerate(batch["image_bgr"]):
                     r_bgr = batch["roi_bgr"][ib] if "roi_bgr" in batch else None
-                    q_bgr = (
-                        batch["quality_bgr"][ib] if "quality_bgr" in batch else bgr
-                    )
+                    q_bgr = batch["quality_bgr"][ib] if "quality_bgr" in batch else bgr
                     q_all.append(evaluate_ice_type_quality(q_bgr, q_th, r_bgr).q_image)
                 bureaus.extend(batch["bureau"])
                 monitors.extend(batch["monitor_id"])
