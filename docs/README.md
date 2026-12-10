@@ -43,6 +43,7 @@
 | `records/sensitive-branch-cleanup-2026-11-27.md` | 敏感分支清理记录（2026-11-27） |
 | `records/tag-cleanup-2026-12-08.md` | 敏感标签清理记录（2026-12-08） |
 | `records/ubuntu-migration-2026-12-10.md` | Windows → Ubuntu 24.04 迁移验证记录（A1–A10 全部通过） |
+| `records/push-workflow-2026-12-10.md` | 推送流程：部署密钥从服务器直推 GitHub（凭据不入共享机） |
 
 ## 实测报告
 
