@@ -1,0 +1,22 @@
+# SAM3.1 SCUT prelabel defaults. All outputs are unreviewed drafts.
+model:
+  name: sam3.1
+  checkpoint: artifacts/models/sam3.1/sam3.1_multiplex.pt
+  metadata: artifacts/models/sam3.1/model_metadata.json
+  resolution: 1008
+  confidence_threshold: 0.5
+  mask_threshold: 0.5
+  max_text_instances: 20
+
+prompts:
+  text:
+    - insulator string
+    - ice-covered insulator
+
+data:
+  source_root: /home/ubuntu/workspace/data/xiongjiabing/Projects/1019 基于图像的电网覆冰、降水类型及程度识别算法/NW_data/华南理工 整理覆冰图像库-from梁苇和陈思睿
+  splits_manifest: data/manifests/scut_v2_monitor.jsonl
+  roi_csv: configs/data/monitor_roi_v1.csv
+
+output:
+  root: data/interim/sam_scut_sam31_20261211

@@ -10,12 +10,21 @@ from grid_ice_vision.data.manifest import ManifestRecord
 
 
 def stratified_select_test(
-    records: list[ManifestRecord], n_target: int = 300, seed: int = 42
+    records: list[ManifestRecord],
+    n_target: int = 300,
+    seed: int = 42,
+    splits: tuple[str, ...] = ("test",),
 ) -> list[ManifestRecord]:
-    """按 ice_type × camera_id 对 Monitor-Holdout test 分层抽样（去重噪图后优先覆盖更多终端）。"""
-    pool = [r for r in records if r.split == "test" and not r.labels.get("noise_candidate")]
+    """按 ice_type × camera_id 分层抽样（去重噪图后优先覆盖更多终端）。
+
+    `splits` 默认只取 `test`，保持 v2.1 起的既有行为；SAM 预标注需要覆盖 train 时
+    由调用方显式传入，避免为「扩到训练集」改动这篇纯函数之外的任何默认语义。
+    """
+    pool = [r for r in records if r.split in splits and not r.labels.get("noise_candidate")]
     if len({r.image_id for r in pool}) != len(pool):
-        raise ValueError("test 抽样池存在重复 image_id，请先修正清单")
+        raise ValueError(f"{'/'.join(splits)} 抽样池存在重复 image_id，请先修正清单")
+    if not pool:
+        raise ValueError(f"{'/'.join(splits)} 抽样池为空：清单里没有该 split 的可用记录")
     if len(pool) <= n_target:
         return pool
 

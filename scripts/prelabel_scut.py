@@ -140,6 +140,7 @@ def run_prelabel(
     n_target: int = 300,
     allow_grabcut_fallback: bool = True,
     device: str = "cpu",
+    splits: tuple[str, ...] = ("test",),
 ) -> dict[str, Any]:
     from ultralytics import SAM, YOLO, settings
 
@@ -155,7 +156,7 @@ def run_prelabel(
         sam_weights = str(pretrained_dir / sam_weights)
 
     records = load_manifest(splits_manifest)
-    selected = stratified_select_test(records, n_target=n_target)
+    selected = stratified_select_test(records, n_target=n_target, splits=splits)
     scut_root = paths.scut_root(must_exist=True)
     rois = _load_monitor_rois(roi_csv)
 
@@ -383,6 +384,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--preview", default="artifacts/reports/scut_prelabel_preview.png")
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--device", default="cpu")
+    ap.add_argument(
+        "--split-scope",
+        default="test",
+        help="逗号分隔的 split 列表；默认 test（v2.1 起行为）。扩到训练集时传 test,train",
+    )
     args = ap.parse_args(argv)
 
     summary = run_prelabel(
@@ -396,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
         preview_out=paths.PROJ / args.preview,
         n_target=args.n,
         device=args.device,
+        splits=tuple(s.strip() for s in args.split_scope.split(",") if s.strip()),
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

@@ -16,7 +16,7 @@ jobs:
       - name: 安装依赖
         run: |
           uv lock --check
-          uv sync --locked --python 3.12 --extra dev --extra serve --extra deploy
+          uv sync --locked --python 3.12 --extra dev --extra serve --extra deploy --extra fusion
       - name: Ubuntu 导入与 CLI 冒烟
         run: |
           .venv/bin/python -c "import grid_ice_vision, cv2, torch; print(grid_ice_vision.__file__); print(torch.__version__)"
@@ -31,5 +31,7 @@ jobs:
         run: .venv/bin/python -m pytest tests/unit -q
       - name: 集成测试（含 ONNX 数值一致性）
         run: .venv/bin/python -m pytest tests/integration -q
+      - name: 融合数据与模型单测
+        run: .venv/bin/python -m pytest tests/unit/test_weather_features.py tests/unit/test_ice_type_fusion.py tests/unit/test_ice_type_fusion_model.py tests/unit/test_ice_type_fusion_schema.py tests/unit/test_ice_type_fusion_ablation.py -q
       - name: 合成自检（物理量算精度）
         run: .venv/bin/python scripts/demo_synthetic.py

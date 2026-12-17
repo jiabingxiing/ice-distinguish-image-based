@@ -1,0 +1,31 @@
+# Ultralytics YOLO 部件检测训练配置（GPU 2,3 双卡，200 epoch / imgsz 2048）
+# 与 configs/train/yolo_detect.yaml 的关系：只改训练超参，数据侧完全一致，
+#   以便与 CPU 基线 artifacts/yolo/ttpla_yolo11n_det 同数据、同评估口径对照。
+# 设备约定：外部必须设置 CUDA_VISIBLE_DEVICES=2,3；此处 train.device=0,1 是
+#   这两张卡的 torch 索引（Ultralytics select_device 以 torch 索引解释）。
+#   GPU 0/1 上有他人任务，本配置在 CUDA_VISIBLE_DEVICES 隔离下无法访问它们。
+# 训练名带 _gpu23_e30 后缀：Ultralytics 非 resume 会 rmtree(save_dir)，
+#   沿用旧名会删除既有 CPU 基线产物。
+task: yolo_detect
+model: yolo11n.pt
+
+data:
+  root: data/raw/ttpla
+  manifest: data/manifests/detect_v1.jsonl
+  coco: data/processed/ttpla_coco/annotations.json
+  dataset_dir: data/interim/yolo_ttpla_detect
+
+train:
+  epochs: 200
+  imgsz: 2048
+  batch: 64
+  device: 0,1
+  workers: 24
+  lr0: 0.01
+  warmup_epochs: 1.0
+  cos_lr: true
+  close_mosaic: 5
+  cache: ram
+  save_period: 2
+  out_dir: artifacts/yolo
+  name: ttpla_yolo11n_det_gpu23

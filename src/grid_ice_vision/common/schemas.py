@@ -93,6 +93,36 @@ class WeatherSensor(BaseModel):
     p_atm_hpa: float = 1013.0
 
 
+class WeatherTriplet(BaseModel):
+    """单日温度、湿度、风速统计值。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    temperature_c: float | None = Field(default=None, ge=-50.0, le=50.0)
+    relative_humidity_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    wind_speed_ms: float | None = Field(default=None, ge=0.0, le=50.0)
+
+
+class DailyWeatherSummary(BaseModel):
+    """一天的平均、最小、最大微气象。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+    avg: WeatherTriplet
+    min: WeatherTriplet
+    max: WeatherTriplet
+
+
+class WeatherHistory(BaseModel):
+    """前三天日统计微气象；缺失值用 None，不伪造物理量。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["scut_daily_v1"] = "scut_daily_v1"
+    days: list[DailyWeatherSummary] = Field(min_length=3, max_length=3)
+
+
 class SourceInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -102,6 +132,7 @@ class SourceInfo(BaseModel):
     timestamp: str
     ptz: PTZ | None = None
     weather_sensor: WeatherSensor | None = None
+    weather_history: WeatherHistory | None = None
 
 
 class CalibInput(BaseModel):
@@ -179,6 +210,11 @@ class IcingResult(BaseModel):
     class_probabilities: dict[str, float] = Field(default_factory=dict)
     requires_review: bool = False
     review_reason: str | None = None
+    prediction_horizon_h: float | None = Field(default=None, gt=0.0)
+    target_timestamp: str | None = None
+    meteorological_input_used: bool = False
+    weather_quality: Literal["complete", "partial", "missing"] | None = None
+    model_variant: Literal["visual", "fusion_current", "fusion_future"] | None = None
     bridge_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
     mask_rle: MaskRLE | None = None
 

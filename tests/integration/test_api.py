@@ -438,6 +438,7 @@ def test_batch_infer_ok_keeps_input_order(client: TestClient) -> None:
         "asset_id": "",
         "ptz": None,
         "weather_sensor": None,
+        "weather_history": None,
     }
 
 

@@ -1,0 +1,29 @@
+# Ultralytics YOLO-Seg 实例/语义分割训练配置（GPU 2,3 双卡，200 epoch / imgsz 1280）
+# 与 configs/train/yolo_seg.yaml 的关系：只改训练超参，数据侧完全一致。
+# 设备约定：外部必须设置 CUDA_VISIBLE_DEVICES=2,3；train.device=0,1 是 torch 索引。
+# imgsz 取 1280：ablation_seg_v21 的原生图宽为 640，放大不产生新信息，
+#   但 YOLO-Seg 需要足够像素容纳实例多边形，实测 1280 下 44.8 GB/卡、13.5 s/epoch。
+#   若显存告急，退 640；这是本任务唯一的精度-显存折中旋钮。
+# 训练名带 _gpu23 后缀，避免 rmtree 删除既有 CPU 基线产物。
+task: yolo_seg
+model: yolo11n-seg.pt
+
+data:
+  root: data/processed/ablation_seg_v21
+  manifest: data/manifests/ablation_seg_v21.jsonl
+  dataset_dir: data/interim/yolo_ablation_seg_v21
+
+train:
+  epochs: 200
+  imgsz: 1280
+  batch: 128
+  device: 0,1
+  workers: 24
+  lr0: 0.01
+  warmup_epochs: 1.0
+  cos_lr: true
+  close_mosaic: 5
+  cache: ram
+  save_period: 2
+  out_dir: artifacts/yolo
+  name: ablation_yolo11n_seg_gpu23

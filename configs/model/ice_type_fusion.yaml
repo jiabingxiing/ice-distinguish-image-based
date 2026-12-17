@@ -1,0 +1,14 @@
+# 覆冰类型图像+微气象融合模型默认配置。
+model:
+  backbone: vit_small_patch14_dinov2.lvd142m
+  provider: timm
+  pretrained: true
+  allow_fallback: false
+  pool: gap
+  image_size: 224
+  feature_dim: 384
+  variant: concat
+  classes: [glaze, rime, wet_snow, mixed]
+  met_dim: 32
+  dropout: 0.2
+  met_dropout: 0.1

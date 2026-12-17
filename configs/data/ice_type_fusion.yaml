@@ -1,0 +1,19 @@
+# 图像 + 前三日微气象融合数据管线
+schema: scut_daily_v1
+
+# Today_* 是整日统计，可能包含图像拍摄后的信息；默认只使用前日/昨日 18 列。
+include_today: false
+
+# null 表示使用 grid_ice_vision.common.paths.scut_csv()。
+weather_csv: null
+source_manifest: data/manifests/scut_ice_type_v1.jsonl
+
+outputs:
+  current_manifest: data/manifests/scut_ice_type_met_v1.jsonl
+  future_manifest: data/manifests/scut_ice_type_future6h_v1.jsonl
+  groups: data/splits/scut_ice_type_met_v1_groups.json
+  report: artifacts/reports/ice_type_fusion_manifest_v1.json
+
+future:
+  horizon_h: 6.0
+  tolerance_h: 0.5

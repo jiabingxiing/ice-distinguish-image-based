@@ -74,3 +74,22 @@ uv run python scripts/build_scut_manifest.py --seed 42 --with-sha
 - 导线两列的中文取值是覆冰的**形状**，不是分布。按取值推断 `LineShapeH` 是截面形状、`LineShapeV` 是沿导线方向的形状；字段含义**未确认**，确认方法：向数据提供方索取字段定义。
 - `ObjectType` 为「未包含线路」的行（CSV 口径 632 行）没有导线：导线三项目标对它们不适用，评估时剔除，不记成「无覆冰」。
 - 可评估的目标共 7 个，定义在 `src/grid_ice_vision/data/shape_targets.py` 的 `SHAPE_TARGETS`；评估脚本是 `scripts/eval_shape_targets.py`。
+
+## 图像 + 微气象融合清单（2026-12-14）
+
+融合清单由 `scripts/build_ice_type_fusion_manifest.py` 生成，沿用 Monitor-Holdout 的整终端划分。
+当前状态清单 7,244 行；future6h 清单 1,199 对（train/val/test=843/92/264）。
+默认 `include_today=false`：CSV 的 `Today_*` 是整日统计，可能包含图像拍摄后的信息，
+因此严格因果变体只使用前日/昨日 18 列；27 列中的当日 9 列写 `null` 且 mask=false。
+18 列总体缺失率 9.43%，其中风速缺失较多；缺失值保留 mask，标准化参数只在 train 拟合。
+
+| 产物 | SHA-256 |
+|---|---|
+| `data/manifests/scut_ice_type_met_v1.jsonl` | `c41e47268a1ea1e9ccaaed01e86f6a10335a153139528232552bfa37d3bc9393` |
+| `data/manifests/scut_ice_type_future6h_v1.jsonl` | `da5558eed78730616b26c44a954ac687e10191d6e4883c0ae6d5e86f70ce5f3c` |
+
+```bash
+uv run --extra fusion python scripts/build_ice_type_fusion_manifest.py --config configs/data/ice_type_fusion.yaml
+uv run --extra fusion python scripts/validate_dataset.py --manifest data/manifests/scut_ice_type_met_v1.jsonl --check-sha
+uv run --extra fusion python scripts/validate_dataset.py --manifest data/manifests/scut_ice_type_future6h_v1.jsonl --check-sha
+```

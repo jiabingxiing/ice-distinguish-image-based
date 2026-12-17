@@ -1,0 +1,43 @@
+# GPU 覆冰分类正则化实验基础配置（2026-12-13）
+# 目标：抑制 ViT-S 384 早停后过拟合，并比较 pool / 骨干 / 分辨率。
+# 每个实验仍绑定同一 canonical manifest 与 Monitor-Holdout 划分。
+task: ice_classifier
+device: cuda
+hf_endpoint: https://hf-mirror.com
+
+data:
+  manifest: data/manifests/scut_ice_type_v1.jsonl
+  temporal_manifest: data/manifests/scut_ice_type_temporal_v1.jsonl
+  protocol: monitor_holdout
+  image_size: 384
+  roi_size: 224
+  preserve_aspect_ratio: true
+  pad_value: 114
+  use_roi: false
+  view_mode: full
+  exclude_noise_candidates: true
+  allow_hflip: false
+
+model:
+  backbone: vit_small_patch14_dinov2.lvd142m
+  provider: timm
+  pretrained: true
+  feature_dim: 384
+  pool: gap
+
+training:
+  device: cuda
+  batch_size: 32
+  num_workers: 4
+  epochs: 30
+  seed: 42
+  unfreeze_last_stages: 4
+  backbone_lr: 1.0e-6
+  head_lr: 1.0e-4
+  weight_decay: 1.0e-2
+  dropout: 0.5
+  label_smoothing: 0.1
+  grad_clip: 5.0
+  patience: 8
+  amp: bf16
+  out_dir: artifacts/ice_type/gpu

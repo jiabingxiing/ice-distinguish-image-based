@@ -1,0 +1,40 @@
+# GPU 覆冰分类训练配置（冰型 / 导线覆冰有无 / 绝缘子覆冰有无）
+task: ice_classifier
+device: cuda
+hf_endpoint: https://hf-mirror.com
+
+data:
+  manifest: data/manifests/scut_ice_type_v1.jsonl
+  temporal_manifest: data/manifests/scut_ice_type_temporal_v1.jsonl
+  protocol: monitor_holdout
+  image_size: 224
+  roi_size: 224
+  preserve_aspect_ratio: true
+  pad_value: 114
+  use_roi: false
+  view_mode: full
+  exclude_noise_candidates: true
+  allow_hflip: false
+
+model:
+  backbone: vit_small_patch14_dinov2.lvd142m
+  provider: timm
+  pretrained: true
+  feature_dim: 384
+  pool: gap
+
+training:
+  device: cuda
+  batch_size: 32
+  num_workers: 4
+  epochs: 20
+  seed: 42
+  unfreeze_last_stages: 4
+  backbone_lr: 1.0e-5
+  head_lr: 3.0e-4
+  weight_decay: 1.0e-4
+  dropout: 0.2
+  grad_clip: 5.0
+  patience: 5
+  amp: bf16
+  out_dir: artifacts/ice_type/gpu

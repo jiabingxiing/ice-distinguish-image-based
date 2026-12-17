@@ -1,0 +1,37 @@
+# 覆冰类型图像+微气象融合训练默认配置。
+task: current
+model_config: configs/model/ice_type_fusion.yaml
+hf_endpoint: https://hf-mirror.com
+
+data:
+  task: current
+  manifest: data/manifests/scut_ice_type_met_v1.jsonl
+  future_manifest: data/manifests/scut_ice_type_future6h_v1.jsonl
+  weather_csv: null
+  root: null
+  image_size: 224
+  roi_size: 224
+  pad_value: 114
+  view_mode: full
+  mask_mode: none
+  exclude_noise_candidates: true
+  allow_hflip: false
+
+training:
+  device: cuda
+  batch_size: 32
+  val_batch_size: 32
+  num_workers: 4
+  cpu_threads: 8
+  epochs: 20
+  seed: 42
+  unfreeze_last_stages: 4
+  freeze_backbone: false
+  backbone_lr: 1.0e-6
+  head_lr: 3.0e-4
+  weight_decay: 1.0e-4
+  label_smoothing: 0.0
+  grad_clip: 5.0
+  patience: 5
+  amp: bf16
+  out_dir: artifacts/ice_type_fusion
