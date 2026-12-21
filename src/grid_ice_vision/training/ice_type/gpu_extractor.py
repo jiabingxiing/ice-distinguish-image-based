@@ -357,6 +357,9 @@ def extract_split_features_gpu(
     limit: int | None = None,
     dcfg: DeviceConfig | None = None,
     output_tokens: bool = False,
+    augment_group: str | None = None,
+    augment_views: int = 1,
+    augment_seed: int = 42,
 ) -> dict[str, Any]:
     """GPU/device-aware 版全图/ROI 特征抽取，输出结构与既有的
     `feature_extractor.extract_split_features` 完全一致（多一个 `device_stats` 键）。
@@ -388,6 +391,18 @@ def extract_split_features_gpu(
         backbone.eval()
         backbone.freeze_all()
         backbone.to(cfg.device)
+
+    # 增强视图（只允许用于 train，调用方负责；这里再挡一次，防止 val/test 被增强污染）
+    augmenter = None
+    n_views = 0
+    if augment_group and augment_group != "A0" and augment_views > 0:
+        from grid_ice_vision.data.augment.ice_type_groups import (
+            AugmentConfig,
+            IceTypeAugmenter,
+        )
+
+        augmenter = IceTypeAugmenter(AugmentConfig(group=augment_group, seed=augment_seed))  # type: ignore[arg-type]
+        n_views = max(1, int(augment_views))
 
     x_full_list: list[np.ndarray] = []
     x_roi_list: list[np.ndarray] = []
@@ -443,6 +458,76 @@ def extract_split_features_gpu(
         resolutions.extend(raw_batch["resolution"])
         roi_avail_list.extend(raw_batch["roi_available"])
 
+    # ---- 增强视图：对同一批训练图再抽 n_views 轮 ----
+    # 这些行是**同一观测的额外视图**，不是新样本（计划 §8.1）。它们复用同一个
+    # image_id 与标签，只多一个 `view_index>0` 标记；统计与 split 判定必须按
+    # image_id 归并，且 view_index>0 的行只允许出现在 train 缓存里。
+    view_indices: list[int] = [0] * len(image_ids)
+    if augmenter is not None and n_views > 0 and backbone is not None:
+        from grid_ice_vision.common import paths as _paths
+        from grid_ice_vision.data.transforms.common import letterbox, load_image, to_chw
+        from grid_ice_vision.features.ice_type.roi import (
+            center_fallback_crop,
+            crop_normalized_roi,
+        )
+
+        root_dir = Path(root) if root is not None else _paths.scut_root()
+        by_id = {r.image_id: r for r in records}
+        base_ids = list(image_ids)
+        n_base = len(base_ids)
+        base_y = np.concatenate(y_list, axis=0) if y_list else np.zeros(0, dtype=np.int64)
+        base_q = list(q_list)
+        base_mon = list(monitor_ids)
+        base_bur = list(bureaus)
+        base_yr = list(years)
+        base_res = list(resolutions)
+        base_roi = list(roi_avail_list)
+        base_cls = [row for row in x_cls_list]
+        all_y = [base_y]
+        x_cls_list = []
+
+        for view_i in range(1, n_views + 1):
+            vt_full: list[np.ndarray] = []
+            vt_roi_imgs: list[np.ndarray] = []
+            for image_id in base_ids:
+                rec = by_id[image_id]
+                img = load_image(root_dir / rec.path)
+                roi_obj = (roi_map or {}).get(rec.camera_id)
+                vt_full.append(to_chw(letterbox(augmenter(img), image_size, pad_value=pad_value)))
+                if view_mode in ("roi", "dual"):
+                    crop = (
+                        crop_normalized_roi(img, roi_obj)
+                        if roi_obj is not None
+                        else center_fallback_crop(img)
+                    )
+                    vt_roi_imgs.append(
+                        to_chw(letterbox(augmenter(crop), roi_size, pad_value=pad_value))
+                    )
+            xb = torch.from_numpy(np.stack(vt_full)).to(cfg.device, non_blocking=True)
+            f_full, _ = forward_pooled(backbone, xb, amp=amp)
+            x_full_list.append(f_full.cpu().numpy().astype(np.float32))
+            if vt_roi_imgs:
+                xr = torch.from_numpy(np.stack(vt_roi_imgs)).to(cfg.device, non_blocking=True)
+                f_roi, _ = forward_pooled(backbone, xr, amp=amp)
+                x_roi_list.append(f_roi.cpu().numpy().astype(np.float32))
+            # 标签与元数据整体复制（同一 image_id），质量分沿用原图（质检看原图语义）
+            all_y.append(base_y)
+            q_list.extend(base_q)
+            monitor_ids.extend(base_mon)
+            bureaus.extend(base_bur)
+            years.extend(base_yr)
+            resolutions.extend(base_res)
+            roi_avail_list.extend(base_roi)
+            image_ids.extend(base_ids)
+            view_indices.extend([view_i] * n_base)
+            if extract_classical and base_cls:
+                x_cls_list.extend(base_cls)
+            else:
+                x_cls_list.extend([row for row in base_cls])
+        if not extract_classical:
+            x_cls_list = []
+        y_list = all_y
+
     if cfg.device.startswith("cuda"):
         torch.cuda.synchronize(cfg.device)
         peak = torch.cuda.max_memory_allocated(cfg.device) / (1024**2)
@@ -456,6 +541,7 @@ def extract_split_features_gpu(
 
     out: dict[str, Any] = {
         "y": np.concatenate(y_list, axis=0),
+        "view_index": np.asarray(view_indices, dtype=np.int16),
         "quality_scores": np.asarray(q_list, dtype=np.float32),
         "image_ids": np.asarray(image_ids),
         "monitor_ids": np.asarray(monitor_ids),

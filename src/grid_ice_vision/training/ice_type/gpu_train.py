@@ -300,6 +300,10 @@ def train_head(
     torch.manual_seed(tcfg.seed)
     np.random.seed(tcfg.seed)
     if device.startswith("cuda"):
+        # `reset_peak_memory_stats` 要求 CUDA 上下文已初始化；这里先做一次
+        # 显式 init，否则在「只有特征张量、从未建过模型」的路径上会报
+        # "Invalid device argument: did you call init?"。
+        torch.cuda.init()
         torch.cuda.manual_seed_all(tcfg.seed)
         torch.cuda.reset_peak_memory_stats(device)
 
@@ -307,11 +311,34 @@ def train_head(
     amp_dtype = amp.dtype if (amp.enabled and amp.dtype is not None) else None
     use_scaler = bool(amp.use_scaler and amp_dtype == torch.float16)
 
+    # 「是否真的用纹理分支」由 fusion 类型与 has_texture 共同决定：
+    # fusion="none" 时即便缓存里带了纹理列，也必须按纯视觉处理（否则 head 会拒绝
+    # 非零 texture_dim，F0 基线直接训练失败）。
+    effective_fusion = tcfg.fusion if has_texture else "none"
+    if effective_fusion == "none":
+        use_texture_branch = False
+        eff_texture_dim = 0
+    else:
+        use_texture_branch = True
+        eff_texture_dim = int(texture_dim)
+    if use_texture_branch and eff_texture_dim <= 0:
+        raise ValueError(
+            f"fusion={effective_fusion!r} 需要纹理分支，但 texture_dim={texture_dim}；"
+            "先带 --texture 抽取缓存"
+        )
+
+    # 纯视觉模式下只吃视觉列（不是整块拼接矩阵）：否则 F0 会意外用上纹理列，
+    # 使「视觉单分支」与「Concat」在数学上等价，消融就失去意义。
+    eff_visual_dim = int(visual_dim)
+    if not use_texture_branch:
+        X_train = X_train[:, :eff_visual_dim]
+        X_val = X_val[:, :eff_visual_dim]
+
     head = TextureGuidedHead(
-        visual_dim=visual_dim,
-        texture_dim=texture_dim if has_texture else 0,
+        visual_dim=eff_visual_dim,
+        texture_dim=eff_texture_dim,
         num_classes=len(ICE_TYPE_FOUR_CLASSES),
-        fusion=tcfg.fusion if has_texture else "none",  # type: ignore[arg-type]
+        fusion=effective_fusion,  # type: ignore[arg-type]
         hidden=tcfg.hidden,
         proj_dim=tcfg.proj_dim,
         use_quality=tcfg.use_quality,
@@ -322,16 +349,16 @@ def train_head(
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler and device.startswith("cuda"))
 
     # 把整个特征矩阵一次性搬到显存（研究规模：~5k × 768 float32 ≈ 15MB，完全放得下）
-    Xtr_t, Ftr_t = _split_features(X_train, has_texture=has_texture, visual_dim=visual_dim)
-    Xva_t, _Fva_t = _split_features(X_val, has_texture=has_texture, visual_dim=visual_dim)
+    Xtr_t, Ftr_t = _split_features(X_train, has_texture=use_texture_branch, visual_dim=visual_dim)
+    Xva_t, _Fva_t = _split_features(X_val, has_texture=use_texture_branch, visual_dim=visual_dim)
     Qtr = (
         torch.from_numpy(np.ascontiguousarray(q_train, dtype=np.float32)).unsqueeze(1)
-        if q_train is not None and tcfg.use_quality and has_texture
+        if q_train is not None and tcfg.use_quality and use_texture_branch
         else None
     )
     Qva = (
         torch.from_numpy(np.ascontiguousarray(q_val, dtype=np.float32)).unsqueeze(1)
-        if q_val is not None and tcfg.use_quality and has_texture
+        if q_val is not None and tcfg.use_quality and use_texture_branch
         else None
     )
     ytr_t = torch.from_numpy(np.ascontiguousarray(y_train, dtype=np.int64))
@@ -519,10 +546,10 @@ def train_head(
         }
 
     result: dict[str, Any] = {
-        "fusion": tcfg.fusion if has_texture else "none",
-        "has_texture": has_texture,
-        "visual_dim": int(visual_dim),
-        "texture_dim": int(texture_dim) if has_texture else 0,
+        "fusion": effective_fusion,
+        "has_texture": use_texture_branch,
+        "visual_dim": eff_visual_dim,
+        "texture_dim": eff_texture_dim,
         "feat_dim": int(head.feat_dim),
         "best_epoch": best_epoch,
         "best_val_macro_f1": round(best_f1, 4),
@@ -567,7 +594,8 @@ def train_head(
             {
                 "head": head.state_dict(),
                 "fusion": result["fusion"],
-                "visual_dim": visual_dim,
+                # 必须保存**生效**维度（纯视觉模式下可能含纹理列），否则加载时形状对不上
+                "visual_dim": eff_visual_dim,
                 "texture_dim": result["texture_dim"],
                 "hidden": tcfg.hidden,
                 "proj_dim": tcfg.proj_dim,
@@ -579,7 +607,7 @@ def train_head(
         model_cfg = {
             "model_kind": "torch_fusion_head",
             "fusion": result["fusion"],
-            "visual_dim": int(visual_dim),
+            "visual_dim": eff_visual_dim,
             "texture_dim": result["texture_dim"],
             "feature_dim": int(X_train.shape[1]),
             "head_feat_dim": int(head.feat_dim),

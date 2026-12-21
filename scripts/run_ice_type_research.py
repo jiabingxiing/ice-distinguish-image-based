@@ -181,6 +181,9 @@ def cmd_extract(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if not recs:
             raise ValueError(f"split={split} 为空")
         out_npz = feat_dir / f"{stem}_{split}_features.npz"
+        # 增强只作用于 train；val/test 永远走确定性流程（计划 §8.1）
+        use_aug = bool(args.augment and args.augment != "A0" and split == "train")
+        views = int(args.augment_views) if use_aug else 0
         data = extract_split_features_gpu(
             recs,
             backbone=backbone,
@@ -193,7 +196,16 @@ def cmd_extract(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             exclude_noise_candidates=False,  # 已在 _split_records 过滤
             dcfg=dcfg,
             output_tokens=bool(model_cfg.get("output_tokens", False)),
+            augment_group=str(args.augment) if views > 0 else None,
+            augment_views=views,
+            augment_seed=int((cfg.get("augment", {}) or {}).get("seed", 42)),
         )
+        if views > 0:
+            note = (
+                f"{views} 个增强视图（组 {args.augment}）已并入训练特征；"
+                "视图不是独立观测，样本数仍按原图计"
+            )
+            print(f"[extract] train: {note}", flush=True)
         if do_texture:
             tex = _extract_texture_for_records(
                 recs, data, cfg, include=include, use_roi=use_roi, roi_map=roi_map
@@ -218,6 +230,8 @@ def cmd_extract(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 "n_missing": len(recs) - len(data["y"]),
                 "partial": len(data["y"]) != len(recs),
                 "texture_enabled": do_texture,
+                "augment_group": str(args.augment) if use_aug else "A0",
+                "augment_views": int(views),
                 "texture_include": list(include),
                 "feature_dim": int(data["X_full"].shape[1]),
                 "texture_dim": int(data["X_texture"].shape[1]) if "X_texture" in data else 0,
@@ -260,9 +274,16 @@ def _extract_texture_for_records(
     include: tuple[str, ...],
     use_roi: bool,
     roi_map: dict[str, Any],
+    workers: int = 16,
 ) -> Any:
-    """按 `data["image_ids"]` 的顺序抽取纹理特征（只在有效 ROI 内计算）。"""
-    import cv2
+    """按 `data["image_ids"]` 的顺序抽取纹理特征（主实验只在有效 ROI 内计算）。
+
+    GLCM/LBP 在 CPU 上算，单图约 20–40 ms，7k 张串行要 4 分钟；这里用线程池并行读图 +
+    计算（OpenCV 与 numpy 在计算密集段会释放 GIL）。ROI 缺失时回退中心裁切并**记录**，
+    不静默用全图替代（计划 §5.3）。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
     import numpy as np
 
     from grid_ice_vision.data.transforms.common import load_image
@@ -274,20 +295,33 @@ def _extract_texture_for_records(
     roi_only = bool(texture_cfg.get("roi_only", True))
     root = paths.scut_root()
     by_id = {r.image_id: r for r in recs}
+    ids = [str(v) for v in np.asarray(data["image_ids"]).tolist()]
+    use = include or ("glcm",)
+    n_fallback = 0
 
-    vecs: list[np.ndarray] = []
-    for image_id in [str(v) for v in np.asarray(data["image_ids"]).tolist()]:
+    def one(image_id: str) -> np.ndarray:
+        nonlocal n_fallback
         rec = by_id[image_id]
         img = load_image(root / rec.path)
         roi = roi_map.get(rec.camera_id)
         if roi_only:
-            crop = crop_normalized_roi(img, roi) if roi is not None else center_fallback_crop(img)
+            if roi is not None:
+                crop = crop_normalized_roi(img, roi)
+            else:
+                crop = center_fallback_crop(img)
+                n_fallback += 1
         else:
             crop = img
         if crop.size == 0:
             crop = img
-        del cv2
-        vecs.append(extract_texture_vector(crop, glcm=glcm, lbp=lbp, include=include or ("glcm",)))
+            n_fallback += 1
+        return extract_texture_vector(crop, glcm=glcm, lbp=lbp, include=use)
+
+    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
+        vecs = list(ex.map(one, ids))
+    if n_fallback:
+        print(f"[texture] {n_fallback} 张 ROI 不可用，已回退中心裁切并记录", flush=True)
+    data["texture_roi_fallback"] = np.int64(n_fallback)
     return np.stack(vecs).astype(np.float32)
 
 
@@ -354,6 +388,15 @@ def cmd_train(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         texture_dim = int(Tex_tr.shape[1])
         cfg.setdefault("texture", {})["scaler_mean"] = mu.ravel().tolist()
         cfg.setdefault("texture", {})["scaler_std"] = sd.ravel().tolist()
+        # 训练用的纹理标准化统计量必须落盘：评估端若用 test 自己的统计量重算，
+        # 就是隐蔽的泄漏/口径不一致。写进模型配置与 metrics 均可读。
+        texture_scaler = {
+            "mean": [float(v) for v in mu.ravel()],
+            "std": [float(v) for v in sd.ravel()],
+            "n_features": int(Tex_tr.shape[1]),
+            "fit_on": "train",
+        }
+        cfg["texture"]["scaler"] = texture_scaler
 
     tcfg = GpuTrainConfig.from_config(cfg)
     if args.fusion:
@@ -443,6 +486,7 @@ def cmd_train(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             "seed": tcfg.seed,
             "code_commit": commit,
             "texture_config": cfg.get("texture", {}),
+            "texture_scaler": (cfg.get("texture", {}) or {}).get("scaler"),
             "fusion_config": cfg.get("fusion", {}),
             "n_train_rows": len(y_tr),
             "n_val_rows": len(y_va),
@@ -464,12 +508,31 @@ def main(argv: list[str] | None = None) -> int:
 
     ex = sub.add_parser("extract", help="device-aware 特征抽取（含可选纹理）")
     ex.add_argument("--config", default="configs/train/ice_type_gpu.yaml")
+    ex.add_argument("--backbone", default=None, help="覆盖 model.backbone")
+    ex.add_argument(
+        "--pool",
+        default=None,
+        choices=["gap", "cls", "token_mean", "cls+token_mean"],
+        help="覆盖 model.pool",
+    )
     ex.add_argument("--feature-tag", default=None)
     ex.add_argument("--device", default=None)
     ex.add_argument("--batch-size", type=int, default=None)
     ex.add_argument("--image-size", type=int, default=None)
     ex.add_argument("--texture", action="store_true", help="同时抽取纹理特征")
     ex.add_argument("--smoke", action="store_true", help="抽取前先跑单 batch GPU smoke test")
+    ex.add_argument(
+        "--augment",
+        default=None,
+        choices=["A0", "A1", "A2", "A3", "A4"],
+        help="增强组（只对 train；A0=无增强）。增强视图写成独立维度不参与样本计数",
+    )
+    ex.add_argument(
+        "--augment-views",
+        type=int,
+        default=1,
+        help="每张训练图额外生成多少个增强视图（不改变独立样本数，只把这些视图一起训练）",
+    )
     ex.add_argument("--out", default=None)
 
     tr = sub.add_parser("train", help="训练融合头")
@@ -492,6 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     configure_hf_mirror(str(cfg.get("hf_endpoint", "https://hf-mirror.com")))
     configure_torch_cache()
+    # CLI 覆盖（骨干/池化）：必须落在 load_config 之后、抽取之前
+    if getattr(args, "backbone", None):
+        cfg.setdefault("model", {})["backbone"] = args.backbone
+    if getattr(args, "pool", None):
+        cfg.setdefault("model", {})["pool"] = args.pool
     if args.cmd == "extract":
         return cmd_extract(args, cfg)
     return cmd_train(args, cfg)

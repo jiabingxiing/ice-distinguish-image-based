@@ -387,3 +387,102 @@ def test_smoke_test_reports_gradients_and_vram() -> None:
     assert np.isfinite(res["loss"])
     assert res["peak_vram_MB"] > 0
     assert res["n_head_params"] > 0
+
+
+def test_augment_views_mark_view_index_and_never_pollute_splits(tmp_path) -> None:
+    """增强视图必须复用 image_id 并标记 view_index>0；不得改变独立样本数语义。"""
+    import cv2
+
+    from grid_ice_vision.data.manifest import ManifestRecord
+
+    root = tmp_path / "imgs"
+    root.mkdir()
+    rng = np.random.default_rng(4)
+    recs: list[ManifestRecord] = []
+    for i in range(4):
+        img = rng.integers(30, 220, size=(72, 72, 3), dtype=np.uint8)
+        rel = f"v_{i}.png"
+        cv2.imwrite(str(root / rel), img)
+        recs.append(
+            ManifestRecord(
+                image_id=f"v_{i}",
+                path=rel,
+                split="train",
+                sha256="",
+                timestamp="2020-01-01T00:00:00",
+                labels={"ice_type": ["glaze", "rime", "wet_snow", "mixed"][i]},
+                site_id="s",
+                camera_id="c",
+                weather_event_id="e",
+                width=72,
+                height=72,
+            )
+        )
+    bb = IceTypeBackbone("vit_tiny_patch16_224", pretrained=False, pool="cls", image_size=64)
+    base = gx.extract_split_features_gpu(
+        recs,
+        root=root,
+        backbone=bb,
+        image_size=64,
+        roi_size=64,
+        dcfg=gx.DeviceConfig(device="cpu", precision="off", batch_size=2),
+    )
+    assert base["view_index"].tolist() == [0, 0, 0, 0]
+
+    aug = gx.extract_split_features_gpu(
+        recs,
+        root=root,
+        backbone=bb,
+        image_size=64,
+        roi_size=64,
+        dcfg=gx.DeviceConfig(device="cpu", precision="off", batch_size=2),
+        augment_group="A2",
+        augment_views=2,
+        augment_seed=42,
+    )
+    # 4 张 × (1 原图 + 2 视图) = 12 行
+    assert aug["X_full"].shape[0] == 12
+    assert aug["view_index"].tolist() == [0] * 4 + [1] * 4 + [2] * 4
+    # image_id 是重复的：这正是「不是新样本」的证据
+    ids = [str(v) for v in aug["image_ids"].tolist()]
+    assert ids[:4] == ids[4:8] == ids[8:12]
+    assert len(set(ids)) == 4
+    # 标签与质量分随原图复制
+    assert aug["y"].tolist()[:4] == aug["y"].tolist()[4:8]
+    assert np.allclose(aug["quality_scores"][:4], aug["quality_scores"][4:8])
+
+
+def test_augment_views_none_when_group_a0(tmp_path) -> None:
+    """A0 组不得产生任何额外视图。"""
+    import cv2
+
+    from grid_ice_vision.data.manifest import ManifestRecord
+
+    root = tmp_path / "imgs2"
+    root.mkdir()
+    img = np.random.default_rng(5).integers(0, 255, size=(64, 64, 3), dtype=np.uint8)
+    cv2.imwrite(str(root / "a.png"), img)
+    rec = ManifestRecord(
+        image_id="a",
+        path="a.png",
+        split="train",
+        sha256="",
+        timestamp="2020-01-01T00:00:00",
+        labels={"ice_type": "rime"},
+        site_id="s",
+        camera_id="c",
+        weather_event_id="e",
+    )
+    bb = IceTypeBackbone("vit_tiny_patch16_224", pretrained=False, pool="cls", image_size=64)
+    out = gx.extract_split_features_gpu(
+        [rec],
+        root=root,
+        backbone=bb,
+        image_size=64,
+        roi_size=64,
+        dcfg=gx.DeviceConfig(device="cpu", precision="off", batch_size=1),
+        augment_group="A0",
+        augment_views=3,
+    )
+    assert out["X_full"].shape[0] == 1
+    assert out["view_index"].tolist() == [0]
