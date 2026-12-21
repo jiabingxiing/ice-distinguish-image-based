@@ -1,0 +1,90 @@
+# GPU 覆冰类型四分类研究配置（PLAN_ICE_TYPE_RESEARCH_V1 的 P1 产物）
+#
+# 与 `ice_type_cpu.yaml` 的关系：那份配置保持原样作为 CPU/传统基线兼容入口，
+# 本文件只服务研究链路（冻结视觉特征 + 轻量头 / 纹理分支 / 融合头）。
+# 两者字段尽量同名同义，差异只在设备流、精度与研究开关。
+task: ice_type
+device: cuda
+precision: bf16                    # bf16 | fp16 | fp32；启动时按 GPU 能力校验并回退
+seed: 42
+hf_endpoint: https://hf-mirror.com
+
+data:
+  dataset: scut
+  manifest: data/manifests/scut_ice_type_v1.jsonl
+  temporal_manifest: data/manifests/scut_ice_type_temporal_v1.jsonl
+  protocol: monitor_holdout        # monitor_holdout | temporal_holdout
+  image_size: 224
+  roi_size: 224
+  preserve_aspect_ratio: true
+  pad_value: 114
+  use_roi: true                    # 数据审计确认 ROI 可用率 100%，主实验用 ROI
+  view_mode: roi                   # full | roi | dual
+  roi_csv: configs/data/monitor_roi_v1.csv
+  mask_mode: none                  # none | roi_zero（全图视角的背景抑制）
+  num_classes: 4
+  exclude_noise_candidates: true
+  allow_hflip: false               # 覆盖冰方向纹理语义，未获专家确认前保持关闭
+  feature_tag: ""                  # 换骨干/池化/尺寸必须给非空 tag，避免覆盖默认缓存
+
+model:
+  backbone: vit_small_patch16_dinov3.lvd1689m
+  provider: timm
+  pretrained: true
+  freeze_backbone: true            # Stage A/B 默认冻结；Stage C 才解冻末端
+  pool: cls+token_mean             # gap | cls | token_mean | cls+token_mean
+  output_tokens: true              # 需要 Patch Token 网格（局部池化 / ROI mask）
+  feature_dim: 768                 # cls+token_mean 时 = 2 × 384
+
+training:
+  device: cuda
+  precision: bf16
+  batch_size: 64                   # 72GB 卡上的初始值，smoke test 后再调
+  eval_batch_size: 128
+  num_workers: 8
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 4
+  grad_accum_steps: 1
+  epochs: 40
+  head_lr: 3.0e-4
+  backbone_lr: 1.0e-5
+  weight_decay: 1.0e-4
+  dropout: 0.2
+  label_smoothing: 0.0
+  early_stopping_patience: 8
+  grad_clip_norm: 1.0
+  use_amp: true
+  cpu_threads: 8
+  random_seed: 42
+  feature_dir: artifacts/features
+  out_dir: artifacts/ice_type/research_v1
+  version: gpu_smoke
+  resume: false
+
+classifier:
+  type: mlp                       # mlp | linear | svm_rbf | logistic（后两者走冻结 sklearn 路径）
+  hidden: [512]                   # MLP 隐层；单层即可，小样本不下重头
+  c_grid: [0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0]
+  gamma: scale
+  class_weight: balanced
+  probability_calibration: true
+
+texture:
+  enabled: false                  # P2 打开
+  method: glcm                    # glcm | lbp | glcm+lbp
+  distances: [1, 2, 4]
+  angles: [0, 45, 90, 135]
+  levels: 64
+  window_size: 7
+  features: [contrast, dissimilarity, homogeneity, energy, correlation, entropy, kurtosis]
+  roi_only: true
+
+fusion:
+  type: none                      # none | concat | gated | hadamard | cross_attention
+  use_quality: true               # gated 时是否把 q_image 送入门控 MLP
+
+evaluation:
+  metrics: [accuracy, balanced_accuracy, macro_f1, pr_auc_ovr, ece, brier, nll]
+  group_bootstrap: 2000
+  bootstrap_seed: 42

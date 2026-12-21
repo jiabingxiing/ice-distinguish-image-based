@@ -84,7 +84,8 @@ def resolve_amp(amp: bool | str, device: str) -> AmpPolicy:
         if amp in (False, "off"):
             return AmpPolicy(False, None, False, "显式关闭")
         if amp == "bf16":
-            return AmpPolicy(True, torch.bfloat16, True, "cuda bf16 + scaler")
+            # bf16 与 fp32 同量级指数范围，不需要 GradScaler（不需要 loss 缩放防下溢）
+            return AmpPolicy(True, torch.bfloat16, False, "cuda bf16（无需 scaler）")
         return AmpPolicy(True, torch.float16, True, "cuda fp16 + scaler")
 
     if amp in (False, "off"):

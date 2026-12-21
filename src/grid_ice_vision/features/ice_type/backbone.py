@@ -172,6 +172,42 @@ class IceTypeBackbone(nn.Module):
         feats = self.body(x)
         return feats[-1]
 
+    def forward_tokens(self, x: Tensor) -> tuple[Tensor, Tensor | None]:
+        """返回 `(prefix_tokens, patch_tokens)`；只适用于带 token 的 ViT 类骨干。
+
+        `prefix_tokens` 形状 `(B, num_prefix_tokens, C)`（CLS 等），`patch_tokens` 形状
+        `(B, N, C)` 为展平的 patch token 序列；CNN/兜底骨干没有 patch token，返回
+        `(pooled_unsqueeze, None)`，调用方据此降级到池化特征。
+        """
+        if self.pool == "gap":
+            return self.forward_single(x).unsqueeze(1), None
+        body: Any = self.body
+        tokens = body.forward_features(x)
+        n_prefix = int(body.num_prefix_tokens)
+        prefix = tokens[:, :n_prefix]
+        patch = tokens[:, n_prefix:]
+        return prefix, patch
+
+    def forward_patch_grid(self, x: Tensor) -> tuple[Tensor, tuple[int, int]]:
+        """返回保留二维空间结构的 patch token 网格 `(B, C, H, W)` 与 `(H, W)`。
+
+        供局部 attention / ROI mask / 局部池化使用；打乱 token 顺序会丢失空间对应关系，
+        因此这里显式 reshape 成网格，而不是返回一维序列。CNN/兜底骨干降级为特征图。
+        """
+        if self.pool == "gap":
+            fmap = self.extract_map(x)
+            return fmap, (int(fmap.shape[-2]), int(fmap.shape[-1]))
+        body: Any = self.body
+        tokens = body.forward_features(x)
+        n_prefix = int(body.num_prefix_tokens)
+        patch = tokens[:, n_prefix:]
+        b, n, c = patch.shape
+        side = round(n**0.5)
+        if side * side != n:
+            raise ValueError(f"patch token 数 {n} 不是完全平方，无法还原二维网格")
+        grid = patch.reshape(b, side, side, c).permute(0, 3, 1, 2).contiguous()
+        return grid, (side, side)
+
     def forward_single(self, x: Tensor) -> Tensor:
         if self.pool != "gap":
             body: Any = self.body

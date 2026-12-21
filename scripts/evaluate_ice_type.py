@@ -148,10 +148,15 @@ def _eval_from_cache_or_model(
     if not feat_dir.is_absolute():
         feat_dir = paths.PROJ / feat_dir
     cache_path = feat_dir / f"{prefix}_{split}_features.npz"
+    # 回退到旧的双视角缓存（Temporal 协议只有这一种）：它是 roi_enabled=True 的缓存，
+    # 但 full 视角模型只取其中的 X_full。校验语义要按缓存自身的 roi_enabled 来，
+    # 不能用模型配置的 False，否则会把合法的旧缓存误判为“骨干/预处理不一致”。
+    expected_roi_enabled = use_roi
     if not cache_path.exists() and view_mode == "full" and not tag:
         alt = feat_dir / f"scut_{protocol}_{size}_roi_{split}_features.npz"
         if alt.exists():
             cache_path = alt
+            expected_roi_enabled = True
 
     if stage != "p3_finetune" and str(mcfg.get("model_kind", "")) != "finetune_torch":
         std_scaler = joblib.load(model_dir / "scaler.joblib")
@@ -172,7 +177,7 @@ def _eval_from_cache_or_model(
                     "pool": str(mcfg.get("pool", "gap")),
                     "feature_tag": tag,
                     "mask_mode": mask_mode,
-                    "roi_enabled": use_roi,
+                    "roi_enabled": expected_roi_enabled,
                 },
                 require_x_full=False,
             )
