@@ -442,6 +442,28 @@ def build_report() -> None:
     L.append(
         "- P8: ice_type_v32_seed_summary.csv, ice_type_v32_experiment_registry.csv, ice_type_v32_decision_record.md"
     )
+    sup = _load("ice_type_v32_supplement.json")
+    tmp = _load("ice_type_v32_temporal_secondary.json")
+    L.append("\n## 15. P8 补充：per-class、效率、Temporal 次级评价\n")
+    if sup:
+        pc = sup.get("per_class_mean_5seed", {})
+        L.append(
+            "- C1 (ml_patch_attn) 5 seeds per-class mean: " + json.dumps(pc, ensure_ascii=False)
+        )
+        L.append(
+            "- C1 5 seeds confusion sum: "
+            + json.dumps(sup.get("confusion_sum_5seed"), ensure_ascii=False)
+        )
+        L.append("- 效率: " + json.dumps(sup.get("efficiency", {}), ensure_ascii=False))
+    if tmp:
+        L.append(
+            "- Temporal-Holdout 次级评价 (C1 5 seeds, 不重训): "
+            + json.dumps(tmp.get("summary", {}), ensure_ascii=False)
+        )
+        L.append("- " + str(tmp.get("contamination_warning", "")))
+        L.append(
+            "- ⚠️ Temporal test 与 Monitor train 有 252/468 image_id 重叠（P0）→ 只能 exploratory，不能当泛化证据。"
+        )
     (REPORT_DIR / "ice_type_v32_final_report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
 
 

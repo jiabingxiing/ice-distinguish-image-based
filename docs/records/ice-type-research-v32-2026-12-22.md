@@ -22,7 +22,7 @@ scope: project
 - 复现顺序：`audit_v32.py` → `prepare_v32_cache.py` → `reproduce_v32_baseline.py` → `run_v32_patch_readout.py` →
   `run_v32_views.py`（需先有 v32p3 视角缓存）→ `extract_v32_texture.py` → `run_v32_texture_baseline.py` →
   `run_v32_texture_fusion.py` → `run_v32_fusion_oof.py` → `extract_v32_aug_views.py` → `run_v32_augmentation.py` →
-  `run_v32_domain.py` → `run_v32_final.py` → `build_v32_report.py`。
+  `run_v32_domain.py` → `run_v32_final.py` → `build_v32_supplement.py` → `eval_v32_temporal_secondary.py` → `build_v32_report.py`。
 - `make check` 通过（ruff / format / mypy / pytest）。
 
 ## 2. 数据与协议
@@ -49,6 +49,14 @@ scope: project
 | P8 最终候选 5 seeds | C1 ml_patch_attn 0.5926±0.0368；C3 D4 0.5916±0.0318；C2 texture_guided_attn 0.5761±0.0154 → C1 最高 |
 | P2 注意力诊断 | 熵 3.86 nat，topk20 0.65；Patch Occlusion topk drop 0.0335 vs random −0.0006 / low −0.0003（acc 0.6196 vs 0.6447/0.6454） |
 | P5 OOF 互补性 | train 内 4-fold（near_dup_group，camera 泄漏→偏乐观）：visual 0.7547、texture 0.3562、fusion 0.7414；误差 corr 0.0947 |
+
+## 3.1 P8 补充（per-class / 效率 / Temporal 次级）
+
+- C1 5 seeds per-class F1: glaze 0.6794 / rime 0.6807 / wet_snow 0.5464 / mixed 0.4640。
+- 效率: C1 可训练参数 249,349（DINOv3 backbone 冻结）；cached-token 推理 5.14 ms/图（1517 张，batch 64）；
+  R0/224 v32p3 特征提取 4970 图/100.67s ≈ 49.4 图/s（cuda:3, 8 workers）。
+- Temporal-Holdout 次级评价（C1 5 seeds，不重训）：mean 0.736±0.0764（0.608–0.816），
+  **因 252/468 image_id 与 Monitor train 重叠 → exploratory，不能当泛化证据**（P0 审计）。
 
 ## 4. 边界与未完成项
 
