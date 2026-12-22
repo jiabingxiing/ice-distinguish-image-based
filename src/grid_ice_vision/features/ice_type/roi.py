@@ -117,3 +117,31 @@ def detect_view_drift(
         raise ValueError(f"指纹维度不匹配: {cur.shape} vs {ref.shape}")
     score = float(np.clip(np.dot(cur, ref), 0.0, 1.0))
     return score < corr_min, round(score, 4)
+
+
+def expand_normalized_roi(roi: NormalizedRoi, factor: float) -> NormalizedRoi:
+    """把归一化 ROI 以中心为基准外扩 `factor` 倍（1.2 / 1.5 用于上下文视图）。
+
+    结果钳位到 [0,1]；`factor >= 1` 时面积增大，`factor < 1` 时收缩。
+    """
+    if factor <= 0:
+        raise ValueError(f"factor 必须为正，得到 {factor}")
+    cx = (roi.x1 + roi.x2) / 2.0
+    cy = (roi.y1 + roi.y2) / 2.0
+    half_w = (roi.x2 - roi.x1) * factor / 2.0
+    half_h = (roi.y2 - roi.y1) * factor / 2.0
+    x1 = max(0.0, cx - half_w)
+    y1 = max(0.0, cy - half_h)
+    x2 = min(1.0, cx + half_w)
+    y2 = min(1.0, cy + half_h)
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError(f"外扩后 ROI 面积非正: factor={factor}")
+    return NormalizedRoi(
+        monitor_id=roi.monitor_id,
+        x1=x1,
+        y1=y1,
+        x2=x2,
+        y2=y2,
+        asset_type=roi.asset_type,
+        view_version=roi.view_version,
+    )

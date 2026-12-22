@@ -242,6 +242,10 @@ class IceTypeBackbone(nn.Module):
             blocks = self.body.blocks
             if isinstance(blocks, nn.Sequential):
                 return list(blocks.children())
+            if isinstance(blocks, nn.ModuleList):
+                # DINOv3 (timm Eva) 的 blocks 是 ModuleList：按 block 切分 stage，
+                # 否则 unfreeze_last_stages(1) 会把整个 backbone 解冻（V3.1 P0 发现）。
+                return list(blocks)
         if self.provider == "torchvision" and isinstance(self.body, nn.Sequential):
             children = list(self.body.children())
             # torchvision features 0..12，按末端通道语义聚合最后若干阶段

@@ -283,6 +283,138 @@ def extract_glcm_features(
     return np.asarray(values, dtype=np.float32)
 
 
+def _window_slices(h: int, w: int, ws: int) -> list[tuple[int, int, int, int]]:
+    """与 `_windowed_matrices` 完全一致的非重叠窗口切片（忽略不足一个窗口的边角）。"""
+    return [
+        (y, y + ws, x, x + ws) for y in range(0, h - ws + 1, ws) for x in range(0, w - ws + 1, ws)
+    ]
+
+
+def extract_glcm_features_fast(
+    image_bgr: NDArray[np.uint8],
+    cfg: GlcmConfig | None = None,
+) -> NDArray[np.float32]:
+    """向量化的 `mode="windowed"` GLCM 特征，数值与 `extract_glcm_features` 一致。
+
+    动机：论文复现基线要求 128 级量化 + 7×7 局部窗口，逐窗口调用
+    `glcm_matrix` 会产生上千万次 `np.bincount`，7k 张图需要数小时；这里把
+    所有窗口的像素对一次性展开，按 (distance, angle) 向量化计算统计量，
+    并在窗口分块上累计 energy/entropy 所需的共生频次。仅在 windowed 模式使用；
+    global 模式直接走原实现。
+    """
+    c = cfg or GlcmConfig()
+    c.validate()
+    if c.mode != "windowed":
+        return extract_glcm_features(image_bgr, c)
+    gray = to_gray(image_bgr)
+    q = quantize_gray(gray, c.levels)
+    h, w = q.shape[:2]
+    ws = int(c.window_size)
+    slices = _window_slices(h, w, ws)
+    if not slices:
+        return np.zeros(c.feature_dim, dtype=np.float32)
+    n_win = len(slices)
+    # 一次性取出所有窗口，形状 (n_win, ws, ws)
+    wins = np.stack([q[y0:y1, x0:x1] for (y0, y1, x0, x1) in slices], axis=0)
+    levels = int(c.levels)
+    L2 = levels * levels
+    values: list[float] = []
+    for d in c.distances:
+        for a in c.angles:
+            offs = windowed_offsets(d)
+            key = float(a)
+            if key not in offs:
+                key = min(offs, key=lambda k: abs(k - float(a)))
+            dy, dx = offs[key]
+            # 正、反两个方向的像素对（与对称化后的共生矩阵一致）
+            pairs_a: list[NDArray[np.uint8]] = []
+            pairs_b: list[NDArray[np.uint8]] = []
+            for sdy, sdx in ((dy, dx), (-dy, -dx)):
+                # A[y,x] = win[y,x]，B[y,x] = win[y+sdy, x+sdx]
+                ay0, ay1 = max(0, -sdy), ws + min(0, -sdy)
+                ax0, ax1 = max(0, -sdx), ws + min(0, -sdx)
+                by0, by1 = max(0, sdy), ws + min(0, sdy)
+                bx0, bx1 = max(0, sdx), ws + min(0, sdx)
+                if ay1 <= ay0 or ax1 <= ax0:
+                    continue
+                aa = wins[:, ay0:ay1, ax0:ax1]
+                bb = wins[:, by0:by1, bx0:bx1]
+                if aa.size == 0:
+                    continue
+                pairs_a.append(aa.reshape(n_win, -1))
+                pairs_b.append(bb.reshape(n_win, -1))
+            if not pairs_a:
+                values.extend([0.0] * len(c.features))
+                continue
+            A = np.concatenate(pairs_a, axis=1).astype(np.int16)
+            B = np.concatenate(pairs_b, axis=1).astype(np.int16)
+            diff = A - B
+            abs_diff = np.abs(diff)
+            float(A.shape[1])
+            # 每窗口的统计量（对非零像素对求均值；窗口内至少有一对，故无零窗口问题）
+            feat_vals: dict[str, float] = {}
+            if "contrast" in c.features:
+                feat_vals["contrast"] = float(np.mean(diff.astype(np.float64) ** 2))
+            if "dissimilarity" in c.features:
+                feat_vals["dissimilarity"] = float(np.mean(abs_diff))
+            if "homogeneity" in c.features:
+                feat_vals["homogeneity"] = float(
+                    np.mean(1.0 / (1.0 + diff.astype(np.float64) ** 2))
+                )
+            if "kurtosis" in c.features:
+                dmean = np.mean(abs_diff, axis=1, keepdims=True)
+                dvar = np.mean((abs_diff - dmean) ** 2, axis=1, keepdims=True)
+                d4 = np.mean((abs_diff - dmean) ** 4, axis=1, keepdims=True)
+                kurt = np.where(
+                    dvar[:, 0] > 1e-12, d4[:, 0] / np.maximum(dvar[:, 0] ** 2, 1e-12), 0.0
+                )
+                feat_vals["kurtosis"] = float(np.mean(kurt))
+            if "correlation" in c.features:
+                af = A.astype(np.float64)
+                bf = B.astype(np.float64)
+                ma = af.mean(axis=1, keepdims=True)
+                mb = bf.mean(axis=1, keepdims=True)
+                va = np.mean((af - ma) ** 2, axis=1)
+                vb = np.mean((bf - mb) ** 2, axis=1)
+                cov = np.mean((af - ma) * (bf - mb), axis=1)
+                denom = np.sqrt(va * vb)
+                corr = np.where(denom > 1e-12, cov / np.maximum(denom, 1e-12), 0.0)
+                feat_vals["correlation"] = float(np.mean(corr))
+            if "energy" in c.features or "entropy" in c.features:
+                # 分块统计每窗口 (a,b) 频次；同时计入正反方向
+                energy_sum = 0.0
+                entropy_sum = 0.0
+                chunk = max(1, min(n_win, 128))
+                for start in range(0, n_win, chunk):
+                    stop = min(n_win, start + chunk)
+                    A_c = A[start:stop]
+                    B_c = B[start:stop]
+                    n_c = stop - start
+                    keys = (A_c.astype(np.int64) * levels + B_c.astype(np.int64)).ravel()
+                    win_idx = np.repeat(np.arange(n_c, dtype=np.int64), A_c.shape[1])
+                    # 把 window 索引并入 key 一次 bincount
+                    flat = win_idx * L2 + keys
+                    counts_flat = np.bincount(flat, minlength=n_c * L2).astype(np.float64)
+                    counts = counts_flat.reshape(n_c, L2)
+                    total = counts.sum(axis=1, keepdims=True)
+                    prob = np.divide(counts, np.maximum(total, 1e-12))
+                    if "energy" in c.features:
+                        energy_sum += float(np.sqrt(np.sum(prob * prob, axis=1)).sum())
+                    if "entropy" in c.features:
+                        nz = prob > 0
+                        ent = -np.sum(
+                            np.where(nz, prob * np.log2(np.where(nz, prob, 1.0)), 0.0), axis=1
+                        )
+                        entropy_sum += float(ent.sum())
+                if "energy" in c.features:
+                    feat_vals["energy"] = energy_sum / n_win
+                if "entropy" in c.features:
+                    feat_vals["entropy"] = entropy_sum / n_win
+            for f in c.features:
+                values.append(feat_vals.get(f, 0.0))
+    return np.asarray(values, dtype=np.float32)
+
+
 def _windowed_matrices(
     quantized: NDArray[np.uint8], cfg: GlcmConfig
 ) -> dict[tuple[int, float], list[NDArray[np.float64]]]:
