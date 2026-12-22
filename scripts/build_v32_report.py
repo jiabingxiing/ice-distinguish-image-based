@@ -411,11 +411,17 @@ def build_report() -> None:
 
     # ---------------- 12. negatives
     L.append("## 12. 负面结果与未完成项\n")
-    L.append("- P2 的 M1–M3 若未超过 M0：如实记录为负向/持平，不撤回主线。")
-    L.append("- P5 的 F2–F6 与负对照按表如实呈现；若负对照不能下降，不能声称空间对齐有用。")
-    L.append("- P6 的 A1–A5 若不如 A0：负向。")
-    L.append("- P7 的 D2–D5 若不如 D1：负向。")
-    L.append("- 未执行/不可行：448 若显存不足等（见 §5 表缺项）。\n")
+    L.append(
+        "- P2：M1 layer_specific 0.5168、M2b layer_dynamic 0.5666、M3 cls_guided 0.5177 低于 M0 0.6093 → 负向；M2a layer_static 0.6079 与 M0 基本持平（无稳定增益）。"
+    )
+    L.append(
+        "- P5：F2–F6 全部低于 F0 0.6093；负对照 (0.5414–0.5696) 不高于 gated_residual 0.5449 → 不能声称空间对齐有用。"
+    )
+    L.append("- P6：A1–A5 全部低于 A0 0.6093 → 负向（A2/A5 未复现 V3.1 旧读出下的增益）。")
+    L.append(
+        "- P7：D2 0.5156、D3 0.5294、D5 0.5282 低于 D1 0.6093；D4 0.6080 与 D1 基本持平 → 无稳定提升。"
+    )
+    L.append("- 未执行/不可行：无（P3 的 336/448 均已完成）；512 不在计划内未跑。\n")
 
     # ---------------- 13
     L.append("## 13. 生产准入建议\n")
@@ -464,7 +470,9 @@ def build_decision_record() -> None:
     )
     lines.append("5. 不修改正式 Manifest / split / Test 图片；不覆盖 V3.1 结果。")
     lines.append("\n## 依据\n- ice_type_v32_final_report.md §11；ice_type_v32_seed_summary.csv。")
-    lines.append("\n## 未完成 / 不可行\n- 若 §5 的 448 缺失则记 infeasible（显存/时间）。")
+    lines.append(
+        "\n## 未完成 / 不可行\n- P3 的 336/448 已全部完成（无显存/时间导致的缺项）；512 不在计划内未跑。"
+    )
     (REPORT_DIR / "ice_type_v32_decision_record.md").write_text(
         "\n".join(lines) + "\n", encoding="utf-8"
     )
