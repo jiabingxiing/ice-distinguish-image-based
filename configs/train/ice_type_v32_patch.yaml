@@ -1,0 +1,12 @@
+# PLAN V3.2 P2：多层 Patch Attention（M0–M3）readout 注册表
+base: configs/train/ice_type_v32_base.yaml
+phase: P2
+readouts:
+  - {id: M0, name: ml_patch_attn, desc: "共享 AttentionPooling + 层间算术平均（V3.1 原式）"}
+  - {id: M1, name: ml_patch_attn_layer_specific, desc: "每层独立 AttentionPooling，层间算术平均"}
+  - {id: M2a, name: ml_patch_attn_layer_static, desc: "共享池化 + 可学习静态层 logits（softmax）"}
+  - {id: M2b, name: ml_patch_attn_layer_dynamic, desc: "每层独立池化 + 样本自适应层权重"}
+  - {id: M3, name: ml_patch_attn_cls_guided, desc: "CLS 作 query 的单头缩放点积注意力"}
+best_by_mean: see artifacts/reports/ice_type_v32_patch_readout.json
+attention_viz: artifacts/reports/ice_type_v32_patch_visualization/
+occlusion: k=10% valid patches, topk vs random vs low

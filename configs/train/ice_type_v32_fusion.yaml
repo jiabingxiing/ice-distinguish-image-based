@@ -1,0 +1,9 @@
+# PLAN V3.2 P5：视觉 + Patch 对齐纹理 双路融合
+base: configs/train/ice_type_v32_base.yaml
+phase: P5
+visual_readout: best P2 readout (see ice_type_v32_patch_readout.json)
+texture_config: best screen config (see ice_type_v32_texture_baseline.json)
+fusion_kinds: [global_concat, patch_concat, gated_residual, texture_guided_attn, cross_attention]
+negative_controls: [texture_shuffle, patch_permutation, texture_zero]
+trainable: "texture projection / gate / fusion / readout / classification head only (DINOv3 frozen)"
+seeds: [42, 43, 44]

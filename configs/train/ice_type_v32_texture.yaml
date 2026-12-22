@@ -1,0 +1,21 @@
+# PLAN V3.2 P4：Patch 对齐纹理参数（受控矩阵，不穷举）
+base: configs/train/ice_type_v32_base.yaml
+phase: P4
+view: R1
+image_size: 224
+patch_size: 16
+patch_grid: [14, 14]
+window_alignment: "window centre == patch centre; letterbox identical to DINO input; reflect pad; valid=content cover>=0.5"
+local_glcm:
+  levels: [32, 64]
+  distances: [1, 2]
+  angles: [0, 45, 90, 135]
+  window_size: [24, 32]
+  features: [contrast, dissimilarity, homogeneity, energy, correlation, entropy]
+  pooling: "mean and std over directions x distances"
+local_lbp:
+  points_radius: [[8, 1], [16, 2]]
+  window_size: [24]
+  method: uniform
+configs: [lglcm_l32_w24, lglcm_l32_w32, lglcm_l64_w24, lglcm_l32_w16, llbp_p8_w24, llbp_p16_w24, lglcm32_lbp8_w24]
+scaler: "fit on train valid tokens only; mean/std; val/test transform only"

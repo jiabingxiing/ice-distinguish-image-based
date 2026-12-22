@@ -1,0 +1,30 @@
+# PLAN V3.2 统一协议基配置（P1–P8 的公共设置）
+task: ice_type
+version: v3.2
+protocol: monitor_holdout
+manifest: data/manifests/scut_ice_type_v1.jsonl
+manifest_sha256: c7f40356a2090d5856ba32c963d5255398d087aafde290d3b38a23fdc670372c
+view: R1
+image_size: 224
+backbone: vit_small_patch16_dinov3.lvd1689m
+backbone_tag: dinov3s16
+layers: [3, 6, 9, 12]
+embed_dim: 384
+patch_grid: [14, 14]
+precision: bf16
+device: cuda:2   # cuda:3 用于并行抽取；0/1 不属于本轮
+seeds_explore: [42, 43, 44]
+seeds_final: [42, 43, 44, 45, 46]
+valid_mask: "letterbox content coverage >= 0.5 (v32_valid_mask_*.npz)"
+readout: ml_patch_attn
+train:
+  optimizer: AdamW
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  batch_size: 64
+  epochs: 40
+  patience: 8
+  dropout: 0.2
+  hidden: 512
+  attn_hidden: 128
+seed_protocol: "seed_everything(seed) before constructing any module (python/numpy/torch/cuda)"
