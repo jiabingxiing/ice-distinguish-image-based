@@ -1,0 +1,73 @@
+# PLAN V3.4（文档版本 V1.3）公开研究配置（不含任何本地绝对路径、客户名称或 Camera ID）
+version: v3.4
+plan_document_version: V1.3
+base_branch: feat/ice-type-research-v3-3
+base_commit: 05f83c5f1dabfb6a2d63dce741d1e5b2be8cd8f9
+work_branch: feat/ice-type-research-v3-4
+protocol: train_camera_group_oof
+manifest_relative: data/manifests/scut_ice_type_v1.jsonl
+manifest_sha256: c7f40356a2090d5856ba32c963d5255398d087aafde290d3b38a23fdc670372c
+exclude_noise_candidates: true
+backbone: vit_small_patch16_dinov3.lvd1689m
+view: R1
+image_size: 224
+layers: [3, 6, 9, 12]
+embed_dim: 384
+patch_grid: [14, 14]
+readout: ml_patch_attn
+head:
+  hidden: 512
+  dropout: 0.2
+  attn_hidden: 128
+train:
+  optimizer: AdamW
+  lr: 0.001
+  weight_decay: 0.0001
+  batch_size: 64
+  max_epochs: 40
+  patience: 8
+  early_stopping_metric: macro_f1
+  early_stopping_source: inner_dev_camera_groups_only
+cv:
+  n_folds: 4
+  group_rule: connected_components_of_camera_or_weather_record_key_hmac
+  fold_seed: 42
+  seeds_explore: [42, 43, 44]
+  seeds_final: [42, 43, 44, 45, 46]
+sampling:
+  b0: empirical
+  b1: class_balanced
+  b2: class_camera_balanced
+  b2_max_multiplier_of_mean: 5.0
+  draws_per_epoch_equals_train_size: true
+  validation_natural_distribution: true
+p3_invariance:
+  augmentation_policy: v34_photometric_mild_v1
+  lambda_patch: 0.05
+  lambda_cons: 0.05
+p4a_mixed:
+  lambda_m: 0.25
+  inference_gamma_default: 0.0
+p4b_shape:
+  selected_targets_rule: p1_train_only_eligibility_max_2
+  none_semantics: ambiguous_none
+  lambda_shape: 0.10
+  shape_layer_1based: 6
+p5_disentangle:
+  grl_lambda: 0.02
+p6_context:
+  gate_bias_init: 2.0
+weather_auxiliary:
+  include_today: false
+  causal_prefixes: ["Beforday_", "Yesterday_"]
+  feature_dim: 18
+  mask_dim: 18
+  mask_canonical_semantics: "True=valid, False=missing"
+  record_key_rule: "monitorId + calendar_date(Image_Time), HMAC-SHA256 with out-of-repo key"
+  all_missing_fallback_required: true
+monitor_test_status: development_holdout_repeatedly_observed
+temporal_holdout_status: exploratory_contaminated
+production:
+  severity_ice_type_mode: shadow   # 或 none_rule；仓库 pipeline.yaml 保持原值未改动
+  allowed_modes: ["none_rule", "shadow"]
+  g2_threshold: 0.70
