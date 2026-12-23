@@ -208,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     backbone = IceTypeBackbone(
         BACKBONE, pretrained=True, allow_fallback=False, pool="cls", image_size=IMAGE_SIZE
     )
-    backbone.eval().freeze_all().to(device)
+    backbone.eval()
+    backbone.freeze_all()
+    backbone.to(device)
     loader = DataLoader(
         ds,
         batch_size=int(args.batch_size),
