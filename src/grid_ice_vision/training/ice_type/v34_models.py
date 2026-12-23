@@ -58,7 +58,10 @@ class V34ModelConfig:
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> V34ModelConfig:
-        kwargs = dict(d)
+        import dataclasses
+
+        valid_keys = {f.name for f in dataclasses.fields(cls)}
+        kwargs = {k: v for k, v in d.items() if k in valid_keys}
         kwargs["aux_targets"] = tuple(kwargs.get("aux_targets", ()))
         return cls(**kwargs)
 
@@ -84,10 +87,6 @@ class V34UnifiedModel(nn.Module):
             dropout=cfg.dropout,
         )
         self.head = FeatureHead(cfg.embed_dim, 4, cfg.hidden, cfg.dropout)
-        self.mixed_head = nn.Linear(cfg.embed_dim, 1) if cfg.lambda_mixed > 0 else None
-        self.shape_heads = nn.ModuleDict(
-            {t: nn.Linear(cfg.embed_dim, int(cfg.shape_num_classes[t])) for t in cfg.aux_targets}
-        )
         shape_layer_idx = (
             self.layers_1based.index(cfg.shape_layer_1based)
             if cfg.shape_layer_1based in self.layers_1based
@@ -123,6 +122,11 @@ class V34UnifiedModel(nn.Module):
         nn.init.zeros_(last_linear.weight)
         nn.init.constant_(last_linear.bias, 2.0)
         self._strip_inactive_heads()
+        # 辅助头放在最后创建：保证不带辅助头的控制组与带辅助头模型共享 adapter/readout/head 的初始化 RNG 序列完全一致
+        self.mixed_head = nn.Linear(cfg.embed_dim, 1) if cfg.lambda_mixed > 0 else None
+        self.shape_heads = nn.ModuleDict(
+            {t: nn.Linear(cfg.embed_dim, int(cfg.shape_num_classes[t])) for t in cfg.aux_targets}
+        )
 
     def _strip_inactive_heads(self) -> None:
         if self.cfg.disentangle == "none":
