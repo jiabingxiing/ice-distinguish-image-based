@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
         deltas_mixed_rime: list[float] = []
         deltas_nonmixed_to_mixed: list[float] = []
         for s in seeds:
-            b_lg, y, cams, ids = load_seed_lg("P2b_B0", s)
+            b_lg, y, _cams, _ids = load_seed_lg("P2b_B0", s)
             c_lg, yc, _, _ = load_seed_lg(f"P2b_{bid}", s)
             assert np.array_equal(y, yc)
             bm = b_lg.argmax(axis=1)
