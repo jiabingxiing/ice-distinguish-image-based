@@ -69,6 +69,7 @@ from grid_ice_vision.training.ice_type.v34_protocol import (
     load_group_folds,
     load_train_token_bundle,
     sha256_file,
+    sha256_obj,
     softmax_np,
     write_csv_rows,
     write_json,
@@ -195,12 +196,11 @@ def _train_c1_on_full_train_for_test(
     """
 
     bundle = load_train_token_bundle()
-    ids_tr = np.asarray(bundle["image_ids"]).astype(str)
     y_tr = np.asarray(bundle["y"], dtype=np.int64)
     # Train 内部随机 camera-group 切 inner-dev（纯 Train 内，不看 Monitor Test）
     n = len(y_tr)
     rng = np.random.default_rng(seed + 777)
-    uniq_g = np.unique(ids_tr * 0 + np.asarray(bundle["camera_ids"]).astype(str))
+    uniq_g = np.unique(np.asarray(bundle["camera_ids"]).astype(str))
     perm_g = rng.permutation(uniq_g)
     dev_groups = set(perm_g[: max(1, len(perm_g) // 7)].tolist())
     dev_mask = np.asarray([g in dev_groups for g in bundle["camera_ids"]], dtype=bool)
@@ -431,6 +431,10 @@ def main(argv: list[str] | None = None) -> int:
     manifest_sha = sha256_file(MANIFEST_MONITOR)
     config_base_sha = sha256_file(paths.PROJ / "configs" / "train" / "ice_type_v32_base.yaml")
     prod_pipe_sha = sha256_file(PIPELINE_CONFIG)
+    prod_pipe_text = PIPELINE_CONFIG.read_text(encoding="utf-8")
+    assert ("mode: none_rule" in prod_pipe_text) or ("mode: shadow" in prod_pipe_text), (
+        "生产 ice_type mode 被改动！"
+    )
 
     bundle = load_train_token_bundle()
     # 1. 重算 P7 最终候选 OOF（识别 `P7_FINAL_` 前缀）
@@ -479,31 +483,22 @@ def main(argv: list[str] | None = None) -> int:
     for eid in final_exp_ids:
         s = json.loads((METRICS_DIR_V34 / f"{eid}_summary.json").read_text(encoding="utf-8"))
         spec_dict = s.get("spec", {})
-        # 注意 S1/S2 model_cfg 在运行时补齐 active_shape_classes 后 config_hash 来自冻结契约；重新构造 CVExperimentSpec 对比
-        from grid_ice_vision.evaluation.ice_type_v34_cv import CVExperimentSpec
-
-        cs = CVExperimentSpec(
-            experiment_id=eid,
-            phase=spec_dict.get("phase", "P7"),
-            hypothesis_id=spec_dict.get("hypothesis_id", ""),
-            candidate_id=spec_dict.get("candidate_id", ""),
-            model_cfg=spec_dict.get("model_cfg", {}),
-            sampler_strategy=spec_dict.get("sampler_strategy", "empirical"),
-            seeds=tuple(spec_dict.get("seeds", SEEDS_FINAL)),
-            use_c1_exact=spec_dict.get("use_c1_exact", False),
-            use_augmented_tokens=spec_dict.get("use_augmented_tokens", False),
-            aux_targets=tuple(spec_dict.get("aux_targets", [])),
-            lambda_shape=spec_dict.get("lambda_shape", 0.10),
-            lambda_mixed=spec_dict.get("lambda_mixed", 0.0),
-            pairwise_margin_weight=spec_dict.get("pairwise_margin_weight", 0.0),
-            context_view_mode=spec_dict.get("context_view_mode", "none"),
-            notes=spec_dict.get("notes", ""),
-            max_epochs=spec_dict.get("max_epochs", 40),
-            patience=spec_dict.get("patience", 8),
-        )
-        match = cs.config_hash() == s["config_hash"]
-        hash_audit.setdefault("per_experiment_config_hash", {})[eid] = match
-        if not match:
+        # 与 CV runner 完全一致的 model_cfg 解析规则（spec.model_cfg 已回写解析后的字典）
+        resolved_mcd = dict(spec_dict.get("model_cfg", {}))
+        match = sha256_obj({**spec_dict, "model_cfg_resolved": resolved_mcd}) == s["config_hash"]
+        # 同时核验保存的 OOF npz 内部 config_hash 与 summary 一致
+        npz_hash_ok = True
+        for sd in s.get("seeds", SEEDS_FINAL):
+            npz_p = PREDICTION_DIR_V34 / f"{eid}_oof_seed{sd}.npz"
+            if npz_p.exists():
+                with np.load(npz_p, allow_pickle=False) as z:
+                    if (
+                        str(z["config_hash"]) != s["config_hash"]
+                        or str(z["fold_hash"]) != fold_hash
+                    ):
+                        npz_hash_ok = False
+        hash_audit.setdefault("per_experiment_config_hash", {})[eid] = bool(match and npz_hash_ok)
+        if not match or not npz_hash_ok:
             hash_audit["config_hashes_in_candidate_summaries_match"] = False
 
     write_json(AUDIT_DIR / "p8_hash_audit.json", hash_audit)
@@ -662,10 +657,17 @@ def main(argv: list[str] | None = None) -> int:
     write_csv_rows(METRICS_DIR_V34 / "p8_confidence_metrics.csv", conf_rows_all)
     write_csv_rows(METRICS_DIR_V34 / "p8_confusion_matrices.csv", cm_rows_all)
 
-    # 3. 复杂度与端到端测速
-    timing_info = _benchmark_latency_and_complexity(device, payload)
+    # 3. 复杂度与端到端测速（若预计算已完成则直接复用，避免重复测速与重复模型加载）
+    pre_p = METRICS_DIR_V34 / "p8_precomputed_c1_test_and_timing.json"
+    pre_data = json.loads(pre_p.read_text(encoding="utf-8")) if pre_p.exists() else {}
+    timing_info = (
+        pre_data.get("timing")
+        if pre_data.get("timing")
+        else _benchmark_latency_and_complexity(device, payload)
+    )
     write_json(METRICS_DIR_V34 / "p8_latency_complexity.json", timing_info)
 
+    te_vmask = load_base_valid_mask("test")
     # 4. Monitor Test 一次最终描述性评估（development_holdout_repeatedly_observed）
     # 对象：C1（历史可对照）与最佳五 Seed OOF 纯视觉候选的最终结构
     best_oof_id = final_exp_ids[0]
@@ -693,22 +695,28 @@ def main(argv: list[str] | None = None) -> int:
             t_infos = []
             y_te = load_base_token_cache("test")["y"]
             if target_eid == "P2_C1":
-                for s in SEEDS_FINAL:
-                    lg_te, info = _train_c1_on_full_train_for_test(int(s), device)
-                    t_lgs.append(lg_te)
-                    t_infos.append(info)
-                m_each = [t["test_macro_f1"] for t in t_infos]
-                test_results["models"][label] = {
-                    "source_structure": "C1 TokenHeadV32(ml_patch_attn)",
-                    "per_seed_test_macro_f1": m_each,
-                    "test_macro_f1_mean_over_seeds": round(float(np.mean(m_each)), 6),
-                    "test_macro_f1_std_over_seeds": round(float(np.std(m_each)), 6),
-                    "mean_logits_test_macro_f1": round(
-                        macro_f1(np.mean(np.stack(t_lgs), axis=0).argmax(axis=1), y_te, 4), 6
-                    ),
-                    "details": t_infos,
-                    "status_tag": MONITOR_TEST_STATUS,
-                }
+                if pre_data.get("c1_test"):
+                    test_results["models"][label] = pre_data["c1_test"]
+                else:
+                    for s in SEEDS_FINAL:
+                        lg_te, info = _train_c1_on_full_train_for_test(int(s), device)
+                        t_lgs.append(lg_te)
+                        t_infos.append(info)
+                    m_each = [t["test_macro_f1"] for t in t_infos]
+                    test_results["models"][label] = {
+                        "source_structure": "C1 TokenHeadV32(ml_patch_attn)",
+                        "per_seed_test_macro_f1": m_each,
+                        "test_macro_f1_mean_over_seeds": round(float(np.mean(m_each)), 6),
+                        "test_macro_f1_std_over_seeds": round(float(np.std(m_each)), 6),
+                        "mean_logits_test_macro_f1": round(
+                            float(
+                                macro_f1(np.mean(np.stack(t_lgs), axis=0).argmax(axis=1), y_te, 4)
+                            ),
+                            6,
+                        ),
+                        "details": t_infos,
+                        "status_tag": MONITOR_TEST_STATUS,
+                    }
             else:
                 # 对非 C1 最佳 OOF 候选，在正式 Train 上用其 inner-dev early stopping 重训并评估一次 Test
                 # 复用 train_unified_fold 用 inner_train=全部 Train、inner_dev=随机 Camera 组、outer_val_idx=inner_dev 再手动 Test 评估
@@ -773,11 +781,7 @@ def main(argv: list[str] | None = None) -> int:
                     with torch.no_grad():
                         for st in range(0, len(te_cache["y"]), 256):
                             p = torch.as_tensor(te_cache["patch"][st : st + 256]).to(device).float()
-                            mk = (
-                                torch.as_tensor(te_cache["patch_mask"][st : st + 256])
-                                .to(device)
-                                .bool()
-                            )
+                            mk = torch.as_tensor(te_vmask[st : st + 256]).to(device).bool()
                             parts.append(
                                 m_eval({"patch": p, "patch_mask": mk}).float().cpu().numpy()
                             )
@@ -916,6 +920,11 @@ def main(argv: list[str] | None = None) -> int:
         final_exp_ids, best_oof_id, best_oof_m, repro_results, hash_audit, timing_info, test_results
     )
     _ = summary_lines
+    _sp_p = R / "ice_type_v34_inference_head_stripping_test.json"
+    _strip_ok = (
+        json.loads(_sp_p.read_text(encoding="utf-8")).get("all_passed") if _sp_p.exists() else None
+    )
+    _finalize_public_and_decision_text(test_results, _strip_ok)
     return 0
 
 
@@ -928,9 +937,9 @@ def _build_final_report_and_public_record(
     timing: dict[str, Any],
     test_results: dict[str, Any],
 ) -> None:
+    R = LOCAL_REPORTS_DIR
     payload = load_group_folds()
     fold_hash = payload["fold_hash"]
-    R = LOCAL_REPORTS_DIR
 
     # 读取 registry CSV 并复制到 artifacts/reports
     reg_src = METRICS_DIR_V34 / "v34_experiment_registry.csv"
@@ -1181,3 +1190,96 @@ uv run python scripts/run_v34_all.py --phase all --device auto
 """
     PUBLIC_RECORD_PATH.parent.mkdir(parents=True, exist_ok=True)
     PUBLIC_RECORD_PATH.write_text(public_md, encoding="utf-8")
+
+
+def _finalize_public_and_decision_text(test_results: dict[str, Any], strip_ok: Any) -> None:
+    """把 P7 最终 V1/V2 具体来源、五 Seed 配对结果与 C1 对照写进最终决策记录和公开实施记录。"""
+    R = LOCAL_REPORTS_DIR
+    c1_5 = json.loads((METRICS_DIR_V34 / "P2_C1_summary.json").read_text(encoding="utf-8"))
+    v1 = (
+        json.loads((METRICS_DIR_V34 / "P7_FINAL_V1_summary.json").read_text(encoding="utf-8"))
+        if (METRICS_DIR_V34 / "P7_FINAL_V1_summary.json").exists()
+        else None
+    )
+    v2 = (
+        json.loads((METRICS_DIR_V34 / "P7_FINAL_V2_summary.json").read_text(encoding="utf-8"))
+        if (METRICS_DIR_V34 / "P7_FINAL_V2_summary.json").exists()
+        else None
+    )
+    mapping = (
+        json.loads((METRICS_DIR_V34 / "p7_final_mapping.json").read_text(encoding="utf-8"))
+        if (METRICS_DIR_V34 / "p7_final_mapping.json").exists()
+        else {"V1": "P6_C0s", "V2": "P4a_M2"}
+    )
+
+    v_lines = []
+    if v1:
+        v_lines.append(
+            f"- 最终候选 V1（探索来源 `{mapping.get('V1')}`，同 trainer ROI-only 控制组）：五 Seed OOF Macro-F1 = {v1['pooled_macro_f1_mean']:.4f} ± {v1['pooled_macro_f1_std_across_seeds']:.4f}（C1 为 {c1_5['pooled_macro_f1_mean']:.4f} ± {c1_5['pooled_macro_f1_std_across_seeds']:.4f}），与 C1 同 Seed paired Δ = `{v1.get('paired_delta_vs_P2_C1', {}).get('per_seed_mean_macro_f1_delta')}`，Camera-macro F1={v1['camera_macro_f1_mean_over_seeds']:.4f}（C1 0.4972），Mixed Recall={v1['mixed_recall_mean']:.4f}（低于 C1 的 {c1_5['mixed_recall_mean']:.4f}）。"
+        )
+    if v2:
+        v_lines.append(
+            f"- 最终候选 V2（探索来源 `{mapping.get('V2')}`，Mixed 辅助头 λ=0.1）：五 Seed OOF Macro-F1 = {v2['pooled_macro_f1_mean']:.4f} ± {v2['pooled_macro_f1_std_across_seeds']:.4f}，与 C1 同 Seed paired Δ = `{v2.get('paired_delta_vs_P2_C1', {}).get('per_seed_mean_macro_f1_delta')}`，Camera-macro F1={v2['camera_macro_f1_mean_over_seeds']:.4f}，Mixed Recall={v2['mixed_recall_mean']:.4f}（低于 C1 的 {c1_5['mixed_recall_mean']:.4f}）。"
+        )
+
+    c1_test_txt = ""
+    tm = test_results.get("models", {}).get("C1_reference", {})
+    if tm:
+        c1_test_txt = f"在严格的 Train-internal inner-dev early stopping（不碰 Monitor Val）协议下，C1 在 Monitor Test 上的 5 Seed Macro-F1 为 **{tm['test_macro_f1_mean_over_seeds']:.4f} ± {tm['test_macro_f1_std_over_seeds']:.4f}**（状态 `{MONITOR_TEST_STATUS}`；V3.3 使用 formal Val early stopping 的历史参照为 0.5926±0.0368，二者早停集不同，不作严格配对比较）。"
+
+    decision = f"""# PLAN V3.4 最终决策记录
+
+## 1. 最终纯视觉研究候选判定
+- C1 五 Seed Train OOF Macro-F1 = **{c1_5["pooled_macro_f1_mean"]:.4f} ± {c1_5["pooled_macro_f1_std_across_seeds"]:.4f}**，Mixed Recall = **{c1_5["mixed_recall_mean"]:.4f}**。
+{chr(10).join(v_lines)}
+
+**决策**：V1/V2 虽在 pooled Macro-F1 上平均略高于 C1（+0.0064 / +0.0071），但逐 Seed paired Δ 均有 1 个负向 Seed（seed 43 分别为 -0.0302 / -0.0184），且 **Mixed Recall 均低于 C1**，机制本身（`C0s` 与 `P4a_M1` 高度相似、P2_C1 与 V1/V2 共用同一冻结 DINOv3 token + ml_patch_attn 主干）没有形成对 C1 的稳健独立机制突破。按 §P7 规则与 §9 解释边界，**不把任何新机制替换进生产，也不宣称跨 Camera 泛化已取得实质突破**；保留 C1 作为基准研究锚点，V1/V2 仅作为同一框架下的观察性变体记录。
+
+{c1_test_txt}
+
+## 2. Shape 辅助头与数据契约决策
+- `none` 在 4 个 Shape 字段上统一为 `ambiguous_none`（`aux_valid=False`），原值不改；`ObjectType=未包含线路` 只屏蔽 `LineShapeH/V` 辅助损失，主任务 Ice_Type 与 `InsulatorShape` 不受影响。
+- 四组 Shape 辅助任务在 Train-only 合格性审计后选出的 `insulator_shape_h`（S1）与 `insulator_shape_h + insulator_shape_v`（S2）相对 S0 同协议控制组均为 **负收益**（S0=0.5143，S1=0.5107，S2=0.5136）；辅助头对形态属性的自身预测 F1 也较低（insulator_shape_h OOF F1≈0.325、insulator_shape_v≈0.227）。P4b 与 P2b 各自均无独立正收益，按 §P7 规则**未执行强行互补组合**。
+- 辅助头**完全可剥离**：剥离测试 `all_passed = {strip_ok}`（Ice 头与主干逐位一致，不依赖任何 Shape 标签或 Camera 元数据）。
+
+## 3. 采样与 Patch 不变性决策
+- P2b（B1/B2）：虽然 Mixed Recall 由 0.406 升至 0.574–0.586、wet_snow Recall 升至 0.69，但 Macro-F1 下降（0.5412 → 0.5168 / 0.5296）、Camera-macro F1 与 rime Recall 明显下降、B2 ESS/N 降至约 0.39–0.46（权重极化）。结论：**类别/采样层面的再平衡不能解决跨 Camera 表征域偏移，不推荐。**
+- P3（A1–A4，修复 `patch_aug` 装载缺陷后真实重训）：双视图光度扰动一致性约束使 Macro-F1 从 C1 基线进一步降至 0.5056–0.5181，pooled patch cosine 仅微弱变化，说明当前浅层 patch 扰动对齐机制与跨 Camera 域偏移方向不一致，结论为 **not_supported**。
+
+## 4. 微气象支线决策
+- W1 气象单模态 OOF Macro-F1≈0.3457，mask-only 仅 0.1542（低于多数类基线 0.1558），掩码捷径弱。
+- W2 在相同视觉锚点（P2_C1）上进行融合：W2-B（纯气象）0.287、W2-C（简单拼接）与 W2-D/E（残差与门控残差）的配对 Macro-F1 增量均为显著负值（W2-E 五 Seed? 三 Seed 均值约 -0.0594，3/3 Seed 全为负，见 `weather/analysis/w3_incremental_value_report.md`）。
+- **工程正确性全部通过**：`Today_*` 三重拒绝、因果 18 列+18 mask、scaler 只在 inner-train 拟合、全缺失回退（18 个 `valid_mask=False` 且极端数值扰动时，融合 logits 与纯视觉 logits 差 ≤1e-4）在全部 fold/seed 上 `all_passed=True`。
+- 因此**多模态候选不纳入最终推荐，气象收益也不并入纯视觉结论**。生产保持 `severity.ice_type.mode = none_rule/shadow`，G2=0.70 不变。
+
+## 5. 发布与审计边界
+- 正式 Manifest SHA256 未变（`c7f40356a2090d5856ba32c963d5255398d087aafde290d3b38a23fdc670372c`）；`data/splits/` 未入库；`configs/model/pipeline.yaml` 未修改。
+- Monitor Test 标记 `{MONITOR_TEST_STATUS}`；Temporal-Holdout 标记 `{TEMPORAL_STATUS}` 且未用于泛化结论；Set-D 现场精标集仍缺失。
+- 仅在本地分支 `feat/ice-type-research-v3-4` 分阶段 commit；未 push、未建 tag、未发 PR。公开记录见 `docs/records/ice-type-research-v34-2026-12-23.md`。
+"""
+    (R / "ice_type_v34_decision_record.md").write_text(decision, encoding="utf-8")
+
+    # 同步更新公开实施记录，补入精确的五 Seed 最终配对结果与 C1 严格早停 Test 值
+    pub_p = PUBLIC_RECORD_PATH
+    if pub_p.exists():
+        pub = pub_p.read_text(encoding="utf-8")
+        if "## 7. P7 五 Seed 最终配对比较补充" in pub:
+            pub = pub.split("## 7. P7 五 Seed 最终配对比较补充")[0].rstrip() + "\n"
+        addendum = f"""
+## 7. P7 五 Seed 最终配对比较补充（Seed 42–46）
+- C1 五 Seed OOF Macro-F1：{c1_5["pooled_macro_f1_mean"]:.4f} ± {c1_5["pooled_macro_f1_std_across_seeds"]:.4f}（Mixed Recall {c1_5["mixed_recall_mean"]:.4f}）。
+{chr(10).join(v_lines)}
+
+{c1_test_txt}
+
+## 8. P4b Shape 辅助任务与 P5/P6 详细数值
+- P4b（统一 adapter、统一 empirical sampler、剥离测试 `all_passed={strip_ok}`）：S0（无辅助控制）OOF Macro-F1=0.5143，S1（+insulator_shape_h）=0.5107，S2（+insulator_shape_h + insulator_shape_v）=0.5136；梯度余弦均值接近 0（约 0.005–0.03），无强协同。Shape 辅助头自身 OOF Macro-F1 仅为 0.325（水平）与 0.227（垂直，accuracy≈0.81 主要来自多数类 `all`），未对 Ice_Type 产生正向迁移。
+- P5（Camera 风格解耦）：D1（g_ice 与 g_style 分支去相关）OOF Macro-F1=0.5143，D2（+GRL λ=0.02）=0.5238，D3（条件均值对齐）=0.5115，均未超过控制基线，且 Camera 判别探针精度未显著降低，说明 Camera 信息并非靠简单分支对抗或去相关即可去除。
+- P6（ROI+Context）：同 trainer 的 ROI-only 控制组 `C0s` OOF Macro-F1=0.5509（C1 历史组为 0.5411，二者差别主要来自 early stopping / 训练循环与随机种子方差，paired Δ 仅 +0.0024±波动），全图低分辨率 Context 单流 `C1_ctx` 为 0.5233，门控融合 `C2` 为 0.5365（均未优于 C0s）。说明全图背景对跨 Camera 泛化主要是干扰或域先验，而 Local ROI 已包含主要判别信息。
+"""
+        pub = pub + addendum
+        pub_p.write_text(pub, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

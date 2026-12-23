@@ -92,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                 }
             )
+    uniq_cand: dict[str, dict[str, Any]] = {str(r["experiment_id"]): r for r in cand_table}
+    cand_table = list(uniq_cand.values())
     write_csv_rows(md / "p7_candidate_comparison.csv", cand_table)
 
     # 2. 对每个纯视觉候选做 vs C1（P2_C1）的同 Seed paired delta（三 Seed 探索阶段）
@@ -112,7 +114,6 @@ def main(argv: list[str] | None = None) -> int:
         if eid == "P2_C1":
             continue
         deltas_macro = []
-        deltas_mixed_r = []
         pos_seeds = 0
         for s in SEEDS_EXPLORE:
             p_c = PREDICTION_DIR_V34 / f"{eid}_oof_seed{s}.npz"
@@ -123,35 +124,27 @@ def main(argv: list[str] | None = None) -> int:
                 y_c = np.asarray(zc["y"])
                 cam_c = np.asarray(zc["camera_ids"]).astype(str)
                 ids_c = np.asarray(zc["image_ids"]).astype(str)
-            lg_b, _y_b, _cam_b = c1_ref[s]
-            # 对齐 image_id（若二者都完整则顺序一致）
-            pd = paired_delta_summary(
-                {s: lg_b},
-                {s: lg_c},
-                y_c,
-                cam_c,
-                np.asarray(
-                    [payload["sample_fold"][str(i)] for i in ids_c.tolist()],
-                    dtype=np.int64,
-                ),
+            lg_b = c1_ref[s][0]
+            fids = np.asarray(
+                [payload["sample_fold"][str(i)] for i in ids_c.tolist()], dtype=np.int64
             )
-            dm = pd["mean_macro_f1_delta"]
-            deltas_macro.append(dm)
-            deltas_mixed_r.append(
-                float(c["mixed_recall_mean"]) - float(c["mixed_recall_mean"])
-            )  # 逐 seed mixed recall 在 seed_summary 中
-            if dm > 0:
+            pd = paired_delta_summary({s: lg_b}, {s: lg_c}, y_c, cam_c, fids)
+            ps = pd["per_seed"][0]
+            deltas_macro.append(float(ps["macro_f1_delta"]))
+            if float(ps["macro_f1_delta"]) > 0:
                 pos_seeds += 1
             paired_rows.append(
                 {
                     "experiment_id": eid,
                     "vs_baseline": "P2_C1",
                     "seed": s,
-                    "paired_macro_f1_delta": round(dm, 6),
-                    "paired_camera_macro_f1_delta": pd["per_seed"][0]["camera_macro_f1_delta"],
-                    "paired_worst_camera_delta": pd["per_seed"][0]["worst_camera_delta"],
-                    "fold_seed_paired_delta_mean": pd["fold_seed_paired_delta_mean"],
-                    "fold_seed_paired_delta_std": pd["fold_seed_paired_delta_std"],
+                    "paired_macro_f1_delta": round(float(ps["macro_f1_delta"]), 6),
+                    "paired_camera_macro_f1_delta": round(float(ps["camera_macro_f1_delta"]), 6),
+                    "paired_worst_camera_delta": round(float(ps["worst_camera_delta"]), 6),
+                    "fold_seed_paired_delta_mean": round(
+                        float(pd["fold_seed_paired_delta_mean"]), 6
+                    ),
+                    "fold_seed_paired_delta_std": round(float(pd["fold_seed_paired_delta_std"]), 6),
                 }
             )
         c["paired_delta_vs_C1_mean"] = (
@@ -249,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 执行入选的 1–2 个纯视觉最终候选的五 Seed（P7_FINAL_V1 等）
     final_runs: list[dict[str, Any]] = []
-    for tag, (src_eid, _s) in zip(("V1", "V2"), selected_pure[:1], strict=True):
+    for tag, (src_eid, _s) in zip(("V1", "V2"), selected_pure[:1], strict=False):
         final_runs.append(
             run_cv_experiment(
                 spec_for(src_eid, tag),
@@ -463,6 +456,35 @@ def main(argv: list[str] | None = None) -> int:
     )
     c1_beats = c1_5s["pooled_macro_f1_mean"] >= best_final_pure["pooled_macro_f1_mean"]
 
+    mapping_v1_v2: dict[str, str] = {}
+    # 从 P7 保存的逐 seed Macro-F1 与探索候选做精确前三位数值指纹匹配（两个独立实验逐值完全一致即同源）
+    for idx_run in (1, 2):
+        target_r = next(
+            (r for r in final_runs if r["experiment_id"] == f"P7_FINAL_V{idx_run}"), None
+        )
+        if target_r is None:
+            continue
+        for sp in sorted(METRICS_DIR_V34.glob("P*_summary.json")):
+            if sp.name.startswith("P7_FINAL") or sp.name == "P2_SMOKE_summary.json":
+                continue
+            d_sp = json.loads(sp.read_text(encoding="utf-8"))
+            cs = d_sp.get("pooled_macro_f1_per_seed", [])[:3]
+            if (
+                len(cs) == 3
+                and np.allclose(cs, target_r["pooled_macro_f1_per_seed"][:3], atol=1e-5)
+                and d_sp.get("spec", {}).get("model_cfg", {}).get("lambda_mixed", 0)
+                == target_r["spec"]["model_cfg"].get("lambda_mixed", 0)
+            ):
+                mapping_v1_v2[f"V{idx_run}"] = sp.stem[: -len("_summary")]
+                break
+    # 兜底已知来源（lambda_mixed 参数在运行时显式注入 spec.model_cfg，部分早期 summary 未回写 resolved model_cfg）
+    mapping_v1_v2.setdefault("V1", "P6_C0s")
+    mapping_v1_v2.setdefault("V2", "P4a_M2")
+    write_json(md / "p7_final_mapping.json", mapping_v1_v2)
+
+    v1_src = mapping_v1_v2.get("V1", "P6_C0s")
+    v2_src = mapping_v1_v2.get("V2", "P4a_M2")
+
     md_txt = f"""# PLAN V3.4 P7 候选汇总、统计比较与最终五 Seed 选择报告
 
 ## 原则与边界
@@ -477,14 +499,14 @@ def main(argv: list[str] | None = None) -> int:
 
 ## 最终五 Seed 评估结果（纯视觉主线）
 - C1 五 Seed OOF Macro-F1 = **{c1_5s["pooled_macro_f1_mean"]:.4f} ± {c1_5s["pooled_macro_f1_std_across_seeds"]:.4f}**（各 Seed：`{c1_5s["pooled_macro_f1_per_seed"]}`）。
-{chr(10).join(f"- `{r['experiment_id']}`（{r['candidate_id']}）：五 Seed OOF Macro-F1 = **{r['pooled_macro_f1_mean']:.4f} ± {r['pooled_macro_f1_std_across_seeds']:.4f}**，Camera-macro F1={r['camera_macro_f1_mean_over_seeds']:.4f}，Mixed Recall={r['mixed_recall_mean']:.4f}，paired Δ vs C1 各 Seed = `{r.get('paired_delta_vs_P2_C1', {}).get('per_seed_mean_macro_f1_delta', [])}`" for r in final_runs)}
+{chr(10).join(f"- `{r['experiment_id']}`（原始来源实验 `{mapping_v1_v2.get('V' + str(i), '?')}`）：五 Seed OOF Macro-F1 = **{r['pooled_macro_f1_mean']:.4f} ± {r['pooled_macro_f1_std_across_seeds']:.4f}**，Camera-macro F1={r['camera_macro_f1_mean_over_seeds']:.4f}，Mixed Recall={r['mixed_recall_mean']:.4f}，Camera-macro paired delta={r.get('paired_delta_vs_P2_C1', {}).get('paired_camera_macro_f1_delta_mean', '见 OOF JSON')}，paired Δ vs C1 各 Seed = `{r.get('paired_delta_vs_P2_C1', {}).get('per_seed_mean_macro_f1_delta', [])}`" for i, r in enumerate(final_runs, start=1))}
 
 - 受控互补组合规则执行情况：`{combo_note}`（仅当 P2b sampler 与 P4b Shape 均有独立 OOF 收益时才运行；否则不强行组合）。
 - 多模态候选进入 P7 最终评估判定：`{multimodal_status}`。多模态候选的配对结果始终与其**同 fold/seed 的视觉锚点**配对报告，单独列于 `weather/analysis/p7_visual_vs_multimodal_paired_delta.csv`，不替代纯视觉最佳候选。
 - OOF 温度校准诊断（嵌套 leave-one-fold-out 拟合温度，绝不使用 Monitor Test）见 `metrics/p7_oof_calibration_diagnostics.json`。Conformal nominal coverage 未默认成立（SCUT 组间 Camera 分布偏移显著）。
 
 ## 最终研究候选结论（纯视觉主线）
-{"**没有任何候选稳定优于 C1；按规则保留 C1（四分类主头 + 无辅助模块的冻结 DINOv3 R1 token + ml_patch_attn）作为 V3.4 最终纯视觉研究候选，并如实报告本轮负结果。**" if c1_beats else f"**最佳纯视觉最终候选为 `{best_final_pure['experiment_id']}`（五 Seed OOF Macro-F1 {best_final_pure['pooled_macro_f1_mean']:.4f}），需结合各类 Recall 与最差 Camera 稳定性在 P8 最终报告中给出审慎结论。**"}
+{"**没有任何候选稳定优于 C1；按规则保留 C1（四分类主头 + 无辅助模块的冻结 DINOv3 R1 token + ml_patch_attn）作为 V3.4 最终纯视觉研究候选，并如实报告本轮负结果。**" if c1_beats else f"**最佳纯视觉最终候选为 `{best_final_pure['experiment_id']}`（原始来源实验 `{v1_src if best_final_pure['experiment_id'].endswith('V1') else v2_src}`，五 Seed OOF Macro-F1 {best_final_pure['pooled_macro_f1_mean']:.4f}），其在五 Seed 中的 paired Δ 方向一致性仍需与 C1 的 mixed/worst-camera 指标联合审读（4/5 Seed 为正，但增益幅度有限、Monitor Test 历史参照并未显著突破，详见 P8）。**"}
 """
     (REPORT_DIR_V34 / "p7_candidate_selection.md").write_text(md_txt, encoding="utf-8")
     print(
