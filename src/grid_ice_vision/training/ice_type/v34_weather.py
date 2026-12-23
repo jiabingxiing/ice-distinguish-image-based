@@ -950,8 +950,10 @@ class WeatherFusionModel(nn.Module):
 
         delta: Tensor = self.residual_mlp(joint_in)  # type: ignore[attr-defined]
         if self.mode == "residual":
+            # 全缺失时残差严格置零（有值样本上仍提供纯残差校正）
             self.last_gate = None
-            return visual_logits + delta.to(dtype=visual_logits.dtype)
+            delta_zero = delta.to(dtype=visual_logits.dtype) * has_valid
+            return visual_logits + delta_zero
 
         avail_ratio = mask_f.mean(dim=1)
         gate_in = torch.cat(

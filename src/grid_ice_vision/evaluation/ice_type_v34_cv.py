@@ -19,6 +19,7 @@ from grid_ice_vision.training.ice_type.v34_engine import (
 )
 from grid_ice_vision.training.ice_type.v34_models import V34ModelConfig
 from grid_ice_vision.training.ice_type.v34_protocol import (
+    CACHE_DIR_V34,
     CHECKPOINT_DIR_V34,
     CLASSES,
     LOG_DIR_V34,
@@ -126,7 +127,6 @@ def feature_geometry_diagnostics(features: np.ndarray, y: np.ndarray) -> dict[st
 
 
 def load_augmented_train_tokens(view_seed: int = 42) -> dict[str, np.ndarray]:
-    from grid_ice_vision.training.ice_type.v34_protocol import CACHE_DIR_V34
 
     p = CACHE_DIR_V34 / f"v34_aug_tokens_vseed{view_seed}_train.npz"
     if not p.exists():
@@ -138,7 +138,6 @@ def load_augmented_train_tokens(view_seed: int = 42) -> dict[str, np.ndarray]:
 
 
 def load_context_train_tokens() -> dict[str, np.ndarray]:
-    from grid_ice_vision.training.ice_type.v34_protocol import CACHE_DIR_V34
 
     p = CACHE_DIR_V34 / "v34_context_tokens_train.npz"
     if not p.exists():
@@ -182,7 +181,19 @@ def run_cv_experiment(
             raise ValueError("context token image_ids 与 Train 不一致")
         tb = dict(train_bundle)
         tb["context_patch"] = ctx["patch"]
-        tb["context_patch_mask"] = np.ones((n_train, ctx["patch"].shape[1]), dtype=bool)
+        cm_p = (
+            CACHE_DIR_V34 / "v34_context_valid_mask_train.npz"
+            if False
+            else __import__(
+                "grid_ice_vision.training.ice_type.v34_protocol", fromlist=["CACHE_DIR_V34"]
+            ).CACHE_DIR_V34
+            / "v34_context_valid_mask_train.npz"
+        )
+        if cm_p.exists():
+            with np.load(cm_p, allow_pickle=False) as zcm:
+                tb["context_patch_mask"] = np.asarray(zcm["valid_mask"], dtype=bool)
+        else:
+            tb["context_patch_mask"] = np.ones((n_train, ctx["patch"].shape[1]), dtype=bool)
         train_input = tb
 
     # Shape 辅助标签（训练期 targets）与契约校验
@@ -219,17 +230,31 @@ def run_cv_experiment(
             task_head_classes,
         )
 
+        # 只在本地临时变量里组装，不修改调用方传入的 spec 或改变 config_hash（保证 resume 匹配）
+        _ = tr_recs
+        from grid_ice_vision.data.manifest import load_manifest as _lm
+        from grid_ice_vision.training.ice_type.v34_protocol import MANIFEST_MONITOR as _MM
+
+        tr_recs_local = [
+            r
+            for r in _lm(_MM)
+            if r.split == "train"
+            and not bool(r.labels.get("noise_candidate", False))
+            and str(r.labels.get("ice_type")) in CLASSES
+        ]
         m_cfg_shape: dict[str, int] = dict(spec.model_cfg.get("shape_num_classes", {}))
+        local_shape_meta = dict(spec.model_cfg)
+        local_shape_meta.setdefault("active_shape_classes", {})
         for t in spec.aux_targets:
             active_classes = spec.model_cfg.get("active_shape_classes", {}).get(t)
             act_t = tuple(active_classes) if active_classes else task_head_classes(t)
-            yy, mm, _statuses = build_task_label_arrays(tr_recs, t, active_classes=act_t)
+            yy, mm, _statuses = build_task_label_arrays(tr_recs_local, t, active_classes=act_t)
             shape_targets[t] = (yy, mm)
-            spec.model_cfg.setdefault("active_shape_classes", {})[t] = list(act_t)
+            local_shape_meta["active_shape_classes"][t] = list(act_t)
             m_cfg_shape[t] = len(act_t)
-        spec.model_cfg["shape_num_classes"] = m_cfg_shape
+        local_shape_meta["shape_num_classes"] = m_cfg_shape
 
-    model_cfg_dict = dict(spec.model_cfg)
+    model_cfg_dict = dict(locals().get("local_shape_meta", spec.model_cfg))
     if spec.aux_targets:
         model_cfg_dict["aux_targets"] = list(spec.aux_targets)
         model_cfg_dict["lambda_shape"] = spec.lambda_shape
@@ -241,7 +266,7 @@ def run_cv_experiment(
         model_cfg_dict["context_mode"] = spec.context_view_mode
     model_cfg_dict["candidate_id"] = spec.candidate_id
     mc = V34ModelConfig.from_dict(model_cfg_dict)
-    cfg_hash = spec.config_hash()
+    cfg_hash = sha256_obj({**spec.to_dict(), "model_cfg_resolved": model_cfg_dict})
     commit = git_commit()
 
     # 预测总矩阵：每个 seed 一行矩阵
@@ -587,7 +612,7 @@ def run_cv_experiment(
                 valid = m_t & np.isfinite(sl_mat).all(axis=1)
                 pred_t = sl_mat[valid].argmax(axis=1)
                 names = list(
-                    spec.model_cfg.get("active_shape_classes", {}).get(
+                    model_cfg_dict.get("active_shape_classes", {}).get(
                         t, [str(i) for i in range(sl_mat.shape[1])]
                     )
                 )
@@ -713,10 +738,24 @@ def run_cv_experiment(
     mean_pooled_raw = np.stack(pooled_per_seed, axis=0)
     if np.isfinite(mean_pooled_raw).any():
         # 若某 seed 部分行是 NaN（如只跑部分 fold 或 C1 exact 未记录 pooled），只保留所有 seed 有限且非零的行
-        valid_rows = np.isfinite(mean_pooled_raw).all(axis=(0, 2)) & (np.abs(mean_pooled_raw).sum(axis=(0, 2)) > 0)
-        mean_pooled = mean_pooled_raw[:, valid_rows, :].mean(axis=0) if valid_rows.any() else np.zeros((int(present_common.sum()), 4))
-        y_pooled = y_all[present_common][valid_rows] if valid_rows.any() else np.zeros(int(present_common.sum()), dtype=np.int64)
-        pooled_geom = feature_geometry_diagnostics(mean_pooled, y_pooled) if valid_rows.any() else {"note": "no pooled features recorded"}
+        valid_rows = np.isfinite(mean_pooled_raw).all(axis=(0, 2)) & (
+            np.abs(mean_pooled_raw).sum(axis=(0, 2)) > 0
+        )
+        mean_pooled = (
+            mean_pooled_raw[:, valid_rows, :].mean(axis=0)
+            if valid_rows.any()
+            else np.zeros((int(present_common.sum()), 4))
+        )
+        y_pooled = (
+            y_all[present_common][valid_rows]
+            if valid_rows.any()
+            else np.zeros(int(present_common.sum()), dtype=np.int64)
+        )
+        pooled_geom = (
+            feature_geometry_diagnostics(mean_pooled, y_pooled)
+            if valid_rows.any()
+            else {"note": "no pooled features recorded"}
+        )
     else:
         pooled_geom = {"note": "no pooled features recorded"}
 
