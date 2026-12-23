@@ -149,6 +149,7 @@ class V34UnifiedModel(nn.Module):
         )
         mb = patch_mask.bool() if patch_mask is not None else None
         pooled = self.readout({"patch": h}, mb)
+        # h 为 (B, L, N, C)，layer-6 对应层维索引 shape_layer_idx（1），故取 h[:, self.shape_layer_idx]
         return h, pooled, h[:, self.shape_layer_idx]
 
     def forward_train(self, inputs: Mapping[str, Tensor]) -> dict[str, Any]:
@@ -213,11 +214,12 @@ class V34UnifiedModel(nn.Module):
         # Shape 辅助头：从 layer 6 的共享 adapter 表征做轻量 masked mean pooling
         if len(self.cfg.aux_targets) > 0:
             s_logits: dict[str, Tensor] = {}
+            # h_mid 已经是单层 layer-6 特征 (B, N, C)
             if pmask is not None:
-                mf = pmask.bool().float().unsqueeze(1).unsqueeze(-1)  # (B, 1, N, 1)
-                h_pool = (h_mid * mf).sum(dim=2).mean(dim=1) / mf.sum(dim=2).clamp(min=1.0)
+                mf = pmask.bool().float().unsqueeze(-1)  # (B, N, 1)
+                h_pool = (h_mid * mf).sum(dim=1) / mf.sum(dim=1).clamp(min=1.0)
             else:
-                h_pool = h_mid.mean(dim=(1, 2))
+                h_pool = h_mid.mean(dim=1)
             for t, head in self.shape_heads.items():
                 s_logits[t] = head(h_pool)
             out["shape_logits"] = s_logits

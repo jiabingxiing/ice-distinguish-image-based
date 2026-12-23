@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import numpy as np
 import torch
 import torch.nn.functional as F
-from sklearn.metrics import macro_f1 as sk_macro_f1
+from sklearn.metrics import f1_score
 
 from grid_ice_vision.data.manifest import load_manifest
 from grid_ice_vision.evaluation.ice_type_v34_weather import weather_oof_metrics
@@ -53,6 +53,71 @@ from grid_ice_vision.training.ice_type.v34_weather import (
 )
 
 
+def _summarize_cached_w2(
+    anchor_id: str,
+    seeds: tuple[int, ...],
+    y_tr: np.ndarray,
+    cams_tr: np.ndarray,
+    ids_tr: np.ndarray,
+    z: Any,
+    out_root: Path,
+) -> dict[str, Any]:
+    """从 `w2_cache_<anchor>.npz` 重算配对指标表（resume 不重复训练）。"""
+    fold_seed_rows: list[dict[str, Any]] = []
+    paired_summary: dict[str, Any] = {}
+    visual_logits_ref = {s: np.asarray(z[f"vl_{s}"], dtype=np.float32) for s in seeds}
+    logits_oof = {
+        mname: {s: np.asarray(z[f"{mname}_{s}"], dtype=np.float32) for s in seeds}
+        for mname in ("W2-B", "W2-C", "W2-D", "W2-E")
+    }
+    gate_oof = {s: np.asarray(z[f"gate_{s}"], dtype=np.float32) for s in seeds}
+    modes = {"W2-B": "weather_only", "W2-C": "concat", "W2-D": "residual", "W2-E": "gated_residual"}
+    for mname in ("W2-A", "W2-B", "W2-C", "W2-D", "W2-E"):
+        for s in seeds:
+            lg = visual_logits_ref[s] if mname == "W2-A" else logits_oof[mname][s]
+            yp = lg.argmax(axis=1)
+            mf = weather_oof_metrics(y_tr, yp, cams_tr)
+            fold_seed_rows.append(
+                {
+                    "anchor_id": anchor_id,
+                    "model_id": mname,
+                    "mode": "visual_c1" if mname == "W2-A" else modes[mname],
+                    "seed": int(s),
+                    "oof_macro_f1": round(float(mf["macro_f1"]), 6),
+                    "accuracy": round(float(mf["accuracy"]), 6),
+                    "camera_macro_f1": round(float(mf["camera_macro_f1"]), 6),
+                    "worst_camera_macro_f1": round(float(mf["worst_camera_macro_f1"]), 6),
+                    "mixed_f1": round(float(mf["per_class_f1"][3]), 6),
+                    "mixed_recall": round(float(mf["per_class_recall"][3]), 6),
+                    "wet_snow_recall": round(float(mf["per_class_recall"][2]), 6),
+                    "mean_gate": round(float(np.nanmean(gate_oof[s])), 6)
+                    if mname == "W2-E"
+                    else None,
+                }
+            )
+        deltas_macro, deltas_cam = [], []
+        for s in seeds:
+            lg_w = visual_logits_ref[s] if mname == "W2-A" else logits_oof[mname][s]
+            m_v = weather_oof_metrics(y_tr, visual_logits_ref[s].argmax(axis=1), cams_tr)
+            m_f = weather_oof_metrics(y_tr, lg_w.argmax(axis=1), cams_tr)
+            deltas_macro.append(float(m_f["macro_f1"] - m_v["macro_f1"]))
+            deltas_cam.append(float(m_f["camera_macro_f1"] - m_v["camera_macro_f1"]))
+        paired_summary[mname] = {
+            "oof_macro_f1_mean_over_seeds": round(
+                float(
+                    np.mean([r["oof_macro_f1"] for r in fold_seed_rows if r["model_id"] == mname])
+                ),
+                6,
+            ),
+            "paired_macro_f1_delta_mean": round(float(np.mean(deltas_macro)), 6),
+            "paired_macro_f1_delta_std_seeds": round(float(np.std(deltas_macro)), 6),
+            "paired_macro_f1_delta_per_seed": [round(d, 6) for d in deltas_macro],
+            "paired_camera_macro_delta_mean": round(float(np.mean(deltas_cam)), 6),
+            "positive_seed_fraction": round(float(np.mean([d > 0 for d in deltas_macro])), 4),
+        }
+    return {"rows": fold_seed_rows, "paired": paired_summary, "from_cache": True}
+
+
 def _train_weather_fusion_for_visual_anchor(
     anchor_id: str,
     seeds: tuple[int, ...],
@@ -75,6 +140,12 @@ def _train_weather_fusion_for_visual_anchor(
     f_hash = payload["fold_hash"]
     out_root = WEATHER_DIR_V34 / "fusion"
     out_root.mkdir(parents=True, exist_ok=True)
+    cache_res_p = out_root / f"w2_cache_{anchor_id}.npz"
+    if resume and cache_res_p.exists():
+        # 从缓存汇总（只在校验 seed 完整时）
+        with np.load(cache_res_p, allow_pickle=False) as z:
+            if all(f"vl_{s}" in z.files for s in seeds):
+                return _summarize_cached_w2(anchor_id, seeds, y_tr, cams_tr, ids_tr, z, out_root)
 
     # 加载各 seed 的视觉 OOF logits 与 pooled 特征（若存在）；为严格对齐，统一使用该 anchor 的逐 fold checkpoint 重算 visual feature（含冻结 DINOv3 token）
     from grid_ice_vision.training.ice_type.v34_models import V34ModelConfig, V34UnifiedModel
@@ -109,26 +180,16 @@ def _train_weather_fusion_for_visual_anchor(
     fallback_checks: list[dict[str, Any]] = []
 
     for s in seeds:
-        # 预提取该 seed 下各 fold 的视觉 logits 与特征（与 anchor 的 OOF logits 严格同源）
-        vis_logits_by_fold: dict[int, np.ndarray] = {}
-        vis_feat_by_fold: dict[int, np.ndarray] = {}
+        # 为严格避免“用 in-fold 视觉 logits 训练残差头导致训练-验证视觉置信度分布不一致”，
+        # 训练样本的视觉 logits 与 pooled 特征也使用该样本所属 fold 的 OOF 视觉模型预测（纯 out-of-fold 视觉表征）。
+        oof_vl = np.full((len(y_tr), 4), np.nan, dtype=np.float32)
+        oof_vf = np.full((len(y_tr), 384), np.nan, dtype=np.float32)
         for f in range(int(payload["n_folds"])):
-            tr_idx, va_idx = indices_for_fold(payload, f, ids_tr)
+            _tr_idx_unused, va_idx = indices_for_fold(payload, f, ids_tr)
             ck = CHECKPOINT_DIR_V34 / anchor_id / f"fold{f}" / f"seed{s}.pt"
             if not ck.exists():
                 raise FileNotFoundError(f"缺少视觉锚点 checkpoint: {ck}")
             cd = torch.load(ck, map_location="cpu", weights_only=True)
-            mc = V34ModelConfig.from_dict(cd["model_config"])
-            vmodel = V34UnifiedModel(mc).to(device)
-            vmodel.load_state_dict(cd["model_state_dict"])
-            vmodel.eval()
-            from grid_ice_vision.training.ice_type.v34_engine import predict_unified
-
-            v_toks = {
-                "patch": torch.as_tensor(bundle["patch"][va_idx]),
-                "cls": torch.as_tensor(bundle["cls"][va_idx]),
-                "patch_mask": torch.as_tensor(bundle["patch_mask"][va_idx]).bool(),
-            }
             if cd.get("model_kind") == "TokenHeadV32_ml_patch_attn":
                 from grid_ice_vision.training.ice_type.v32_train import TokenHeadV32
 
@@ -145,29 +206,34 @@ def _train_weather_fusion_for_visual_anchor(
                 feats_l, lg_l = [], []
                 with torch.no_grad():
                     for st in range(0, len(va_idx), 256):
-                        p_b = (
-                            torch.as_tensor(bundle["patch"][va_idx[st : st + 256]])
-                            .to(device)
-                            .float()
-                        )
-                        m_b = (
-                            torch.as_tensor(bundle["patch_mask"][va_idx[st : st + 256]])
-                            .to(device)
-                            .bool()
-                        )
+                        bidx = va_idx[st : st + 256]
+                        p_b = torch.as_tensor(bundle["patch"][bidx]).to(device).float()
+                        m_b = torch.as_tensor(bundle["patch_mask"][bidx]).to(device).bool()
                         ft = th.readout({"patch": p_b}, m_b)
                         feats_l.append(ft.float().cpu().numpy())
                         lg_l.append(th.head(ft).float().cpu().numpy())
-                vis_feat_by_fold[f] = np.concatenate(feats_l, axis=0)
-                vis_logits_by_fold[f] = np.concatenate(lg_l, axis=0)
+                oof_vf[va_idx] = np.concatenate(feats_l, axis=0)
+                oof_vl[va_idx] = np.concatenate(lg_l, axis=0)
                 del th
             else:
+                mc = V34ModelConfig.from_dict(cd["model_config"])
+                vmodel = V34UnifiedModel(mc).to(device)
+                vmodel.load_state_dict(cd["model_state_dict"])
+                vmodel.eval()
+                from grid_ice_vision.training.ice_type.v34_engine import predict_unified
+
+                v_toks = {
+                    "patch": torch.as_tensor(bundle["patch"][va_idx]),
+                    "cls": torch.as_tensor(bundle["cls"][va_idx]),
+                    "patch_mask": torch.as_tensor(bundle["patch_mask"][va_idx]).bool(),
+                }
                 v_lg, v_extra = predict_unified(vmodel, v_toks, device=device, batch_size=256)
-                vis_logits_by_fold[f] = v_lg
-                vis_feat_by_fold[f] = v_extra["ice_pooled"]
-            visual_logits_ref[s][va_idx] = v_lg
-            visual_feat_ref[s][va_idx] = vis_feat_by_fold[f]
-            del vmodel
+                oof_vl[va_idx] = v_lg
+                oof_vf[va_idx] = v_extra["ice_pooled"]
+                del vmodel
+            torch.cuda.empty_cache()
+        visual_logits_ref[s][:] = oof_vl
+        visual_feat_ref[s][:] = oof_vf
 
         group_ids = np.asarray([payload["sample_group"][str(i)] for i in ids_tr.tolist()])
 
@@ -191,8 +257,8 @@ def _train_weather_fusion_for_visual_anchor(
 
                 wn_all = scaler.transform(values18_tr[tr_idx], valid18_tr[tr_idx])
                 vm_all = valid18_tr[tr_idx]
-                vl_all = vis_logits_by_fold[f]
-                vf_all = vis_feat_by_fold[f]
+                vl_all = oof_vl[tr_idx]
+                vf_all = oof_vf[tr_idx]
 
                 # inner CV 轻量选择 weather MLP 正则/dropout？按预注册固定维度与正则避免无界搜索：
                 # weather_hidden=64, dropout=0.2, lr=3e-4, wd=1e-3, modality_dropout=0.05（在 inner-dev 上 early stop）
@@ -244,7 +310,7 @@ def _train_weather_fusion_for_visual_anchor(
                         dl = _batch_tensors(idev_local)
                         ilog = wmodel(dl[0], dl[1], dl[2], dl[3]).float().cpu().numpy()
                     mf1 = float(
-                        sk_macro_f1(
+                        f1_score(
                             y_tr[tr_idx][idev_local],
                             ilog.argmax(axis=1),
                             labels=[0, 1, 2, 3],
@@ -267,7 +333,14 @@ def _train_weather_fusion_for_visual_anchor(
 
                 # 全缺失回退严格断言（模型 eval 与 train 两种模式下都检查）
                 with torch.no_grad():
-                    dl_va = _batch_tensors(np.arange(len(va_idx)))
+                    # outer-val 推理使用相对 outer-train 的位置索引 pos_va
+                    # outer-val 直接用全 Train 位置索引 va_idx 在 oof_vl/oof_vf/wn_full 上取值
+                    wn_full = scaler.transform(values18_tr, valid18_tr)
+                    wn_va_t = torch.as_tensor(wn_full[va_idx]).to(device).float()
+                    vm_va_t = torch.as_tensor(valid18_tr[va_idx]).to(device).bool()
+                    vl_va_t = torch.as_tensor(oof_vl[va_idx]).to(device).float()
+                    vf_va_t = torch.as_tensor(oof_vf[va_idx]).to(device).float()
+                    dl_va = (vl_va_t, vf_va_t, wn_va_t, vm_va_t)
                     wn_va, vm_va = dl_va[2], dl_va[3]
                     fused_va = wmodel(*dl_va[:4]).float().cpu().numpy()
                     # 在跑全缺失回退测试（会覆盖 last_gate）之前先保存验证样本的真实 gate
@@ -339,7 +412,7 @@ def _train_weather_fusion_for_visual_anchor(
                 fm = fids == f
                 fold_f1s.append(
                     float(
-                        sk_macro_f1(
+                        f1_score(
                             y_tr[fm], yp[fm], labels=[0, 1, 2, 3], average="macro", zero_division=0
                         )
                     )
@@ -406,6 +479,14 @@ def _train_weather_fusion_for_visual_anchor(
             valid_mask18=valid18_tr,
         )
 
+    save_arrays: dict[str, Any] = {}
+    for s_i in seeds:
+        save_arrays[f"vl_{s_i}"] = visual_logits_ref[s_i]
+        save_arrays[f"gate_{s_i}"] = gate_oof[s_i]
+        for mname in ("W2-B", "W2-C", "W2-D", "W2-E"):
+            save_arrays[f"{mname}_{s_i}"] = logits_oof[mname][s_i]
+    np.savez_compressed(cache_res_p, **save_arrays)
+
     # 写 feature contract（自动断言无 Today）
     feat_contract = {
         "anchor_id": anchor_id,
@@ -417,7 +498,7 @@ def _train_weather_fusion_for_visual_anchor(
         "scaler_fit_scope": "inner-train of outer-train ONLY (never outer-val or global)",
         "all_today_rejected": not any("today" in n.lower() for n in CAUSAL18_FEATURE_NAMES),
         "weather_source_sha256": sha256_file(
-            __import__("grid_ice_vision.common.paths", fromlist=["paths"]).paths.scut_csv()
+            __import__("grid_ice_vision.common.paths", fromlist=["scut_csv"]).scut_csv()
         ),
         "weather_manifest_sha256": sha256_file(MANIFEST_MET),
         "fold_hash": f_hash,
@@ -610,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
                 "code_commit": git_commit(),
                 "fold_hash": fold_hash,
                 "weather_source_hash": sha256_file(
-                    __import__("grid_ice_vision.common.paths", fromlist=["paths"]).paths.scut_csv()
+                    __import__("grid_ice_vision.common.paths", fromlist=["scut_csv"]).scut_csv()
                 ),
                 "weather_manifest_hash": sha256_file(MANIFEST_MET),
                 "weather_feature_dim": 18,

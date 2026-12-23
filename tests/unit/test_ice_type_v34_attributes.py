@@ -585,3 +585,21 @@ def test_real_manifest_audit_quick_subset() -> None:
     for sem in all_sem:
         if sem.canonical_name == NONE_CANONICAL and sem.status != "not_in_frame":
             assert sem.status == "ambiguous_none" and not sem.aux_valid
+
+
+def test_unified_model_shape_logits_are_bk() -> None:
+    import torch
+
+    from grid_ice_vision.training.ice_type.v34_models import V34ModelConfig, V34UnifiedModel
+
+    cfg = V34ModelConfig(
+        use_adapter=True,
+        aux_targets=("insulator_shape_h",),
+        shape_num_classes={"insulator_shape_h": 3},
+    )
+    model = V34UnifiedModel(cfg)
+    out = model.forward_train(
+        {"patch": torch.randn(5, 4, 196, 384), "patch_mask": torch.ones(5, 196, dtype=torch.bool)}
+    )
+    assert out["shape_logits"]["insulator_shape_h"].shape == (5, 3)
+    assert out["ice_logits"].shape == (5, 4)

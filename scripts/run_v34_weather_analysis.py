@@ -322,6 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     vg_rows: list[dict[str, Any]] = []
 
     # 变量组消融基于已训练的 W2-E / W2-B checkpoint 做输入特征组置缺失（或置零并改 mask），测 OOF logits 变化（无需重训，避免调参）
+    mode_map = {"W2-B": "weather_only", "W2-E": "gated_residual"}
     for mname, fname in (("W2-B", None), ("W2-E", "w2e_logits")):
         for s in seeds:
             # 重算该 seed 下各 fold 的 W2-E / W2-B 消融输出：需要视觉 logits 与特征
@@ -345,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 scaler = CausalWeatherScaler.from_dict(ckd["normalizer"])
                 wm = WeatherFusionModel(
-                    mode=mname, visual_dim=384, n_classes=4, weather_hidden=64, dropout=0.2
+                    mode=mode_map[mname], visual_dim=384, n_classes=4, weather_hidden=64, dropout=0.2
                 ).to(device)
                 wm.load_state_dict(ckd["model_state_dict"])
                 wm.eval()
@@ -464,9 +465,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 continue
             tr_indices = np.where(tr_b)[0]
-            group_ids = key_hmacs[tr_indices]
+            # 在 tr_indices 局部索引空间 0..len(tr_indices)-1 上切 inner-dev，避免全局索引与局部 group_ids 混用
+            n_tr_local = len(tr_indices)
             it_local_rel, idev_local_rel = split_inner_dev_groups(
-                tr_indices, group_ids, y_all, seed=42 + f
+                np.arange(n_tr_local), key_hmacs[tr_indices], y_all[tr_indices], seed=42 + f
             )
             scaler = CausalWeatherScaler().fit(
                 values18[tr_indices[it_local_rel]], valid18[tr_indices[it_local_rel]]
