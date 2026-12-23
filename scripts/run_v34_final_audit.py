@@ -193,7 +193,6 @@ def _train_c1_on_full_train_for_test(
 
     不加载 Monitor Val 标签到训练/早停；Monitor Test 只被 forward 一次。
     """
-    from grid_ice_vision.training.ice_type.v34_engine import train_c1_baseline_exact
 
     bundle = load_train_token_bundle()
     ids_tr = np.asarray(bundle["image_ids"]).astype(str)
@@ -209,22 +208,7 @@ def _train_c1_on_full_train_for_test(
     inner_train_idx = all_idx[~dev_mask]
     inner_dev_idx = all_idx[dev_mask]
 
-    # 临时把正式 Test 的 token bundle 借入 outer_val_idx 逻辑之外：直接单独 forward Test
-    res = train_c1_baseline_exact(
-        train_bundle=bundle,
-        y_all=y_tr,
-        outer_train_idx=inner_train_idx,
-        inner_train_idx=inner_train_idx,
-        inner_dev_idx=inner_dev_idx,
-        outer_val_idx=inner_dev_idx,  # 只返回 inner-dev logits，正式 Test 在下面独立 forward
-        seed=seed,
-        device=device,
-        max_epochs=max_epochs,
-        patience=patience,
-        checkpoint_path=None,
-    )
-    # 重新用保存的 best model？train_c1_baseline_exact 返回 state 在本地 checkpoint 变量内已写盘；为准确取 best 权重重新在函数内推理 Test：
-    # 直接调用 train_torch_head 获取 best head 对象（干净直接）
+    # 使用 inner-dev（纯 Train Camera 组）选出的 best head 权重直接评估 Monitor Test：
     from grid_ice_vision.training.ice_type.v31_train import TrainConfig, train_torch_head
 
     seed_everything(seed)
@@ -271,7 +255,6 @@ def _train_c1_on_full_train_for_test(
             lg_l.append(head_tr({"patch": p, "patch_mask": m}).float().cpu().numpy())
     lg_test = np.concatenate(lg_l, axis=0)
     y_test = np.asarray(te_cache["y"], dtype=np.int64)
-    _ = res
     return lg_test, {
         "seed": int(seed),
         "test_macro_f1": round(macro_f1(lg_test.argmax(axis=1), y_test, 4), 6),

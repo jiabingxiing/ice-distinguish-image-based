@@ -270,6 +270,12 @@ def _train_weather_fusion_for_visual_anchor(
                     dl_va = _batch_tensors(np.arange(len(va_idx)))
                     wn_va, vm_va = dl_va[2], dl_va[3]
                     fused_va = wmodel(*dl_va[:4]).float().cpu().numpy()
+                    # 在跑全缺失回退测试（会覆盖 last_gate）之前先保存验证样本的真实 gate
+                    gate_for_va = (
+                        wmodel.last_gate.detach().float().cpu().numpy().reshape(-1)
+                        if wmodel.last_gate is not None
+                        else np.full(len(va_idx), np.nan, dtype=np.float32)
+                    )
                     all_miss_vm = torch.zeros_like(vm_va)
                     all_miss_wn = torch.randn_like(wn_va) * 5.0  # 即使数值极端非零也必须忽略
                     fused_all_miss = (
@@ -286,14 +292,8 @@ def _train_weather_fusion_for_visual_anchor(
                         )
 
                 logits_oof[mname][s][va_idx] = fused_va
-                with torch.no_grad():
-                    g_val = (
-                        wmodel.last_gate.detach().float().cpu().numpy().reshape(-1)
-                        if wmodel.last_gate is not None
-                        else np.full(len(va_idx), np.nan, dtype=np.float32)
-                    )
                 if mname == "W2-E":
-                    gate_oof[s][va_idx] = g_val
+                    gate_oof[s][va_idx] = gate_for_va
                 best_cfg_meta[f"{mname}_f{f}_s{s}"] = {
                     "best_epoch": best_ep,
                     "best_inner_dev_macro_f1": round(best_f1, 6),
