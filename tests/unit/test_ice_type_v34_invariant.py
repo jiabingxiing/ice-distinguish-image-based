@@ -62,3 +62,33 @@ def test_symmetric_kl_non_negative_and_symmetric() -> None:
     b = torch.randn(4, 4)
     assert abs(float(symmetric_kl_loss(a, b)) - float(symmetric_kl_loss(b, a))) < 1e-5
     assert float(symmetric_kl_loss(a, b)) >= 0.0
+
+
+def test_dual_view_loss_depends_on_patch_and_consistency_terms() -> None:
+    from grid_ice_vision.training.ice_type.v34_models import V34ModelConfig, V34UnifiedModel
+    from grid_ice_vision.training.ice_type.v32_eval import seed_everything
+
+    seed_everything(7)
+    cfg = V34ModelConfig(dual_view=True, use_adapter=True, lambda_patch=0.05, lambda_cons=0.05)
+    model = V34UnifiedModel(cfg)
+    model.eval()
+    b = 4
+    toks = {
+        "patch": torch.randn(b, 4, 196, 384),
+        "cls": torch.randn(b, 4, 384),
+        "patch_mask": torch.ones(b, 196, dtype=torch.bool),
+        "patch_aug": torch.randn(b, 4, 196, 384),
+    }
+    out = model.forward_train(toks)
+    assert "aug_ice_logits" in out and "patch_H_aug" in out
+    yb = torch.tensor([0, 1, 2, 3])
+    loss0 = torch.nn.functional.cross_entropy(out["ice_logits"], yb)
+    l_dual = 0.5 * (loss0 + torch.nn.functional.cross_entropy(out["aug_ice_logits"], yb))
+    lp = masked_patch_cosine_loss(
+        out["patch_H"], out["patch_H_aug"], toks["patch_mask"], toks["patch_mask"]
+    )
+    lc = symmetric_kl_loss(out["ice_logits"], out["aug_ice_logits"])
+    l1 = l_dual
+    l3 = l_dual + 0.05 * lp
+    l4 = l_dual + 0.05 * lp + 0.05 * lc
+    assert float(l3 - l1) != 0.0 and float(l4 - l3) != 0.0

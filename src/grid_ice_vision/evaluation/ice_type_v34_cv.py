@@ -266,6 +266,7 @@ def run_cv_experiment(
         model_cfg_dict["context_mode"] = spec.context_view_mode
     model_cfg_dict["candidate_id"] = spec.candidate_id
     mc = V34ModelConfig.from_dict(model_cfg_dict)
+    spec.model_cfg = dict(model_cfg_dict)
     cfg_hash = sha256_obj({**spec.to_dict(), "model_cfg_resolved": model_cfg_dict})
     commit = git_commit()
 

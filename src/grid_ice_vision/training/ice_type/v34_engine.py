@@ -41,7 +41,7 @@ def gpu_token_store(
 ) -> dict[str, Tensor]:
     idx = torch.as_tensor(np.asarray(indices, dtype=np.int64), dtype=torch.long)
     out: dict[str, Tensor] = {}
-    for k in ("cls", "patch", "patch_mask", "context_patch", "context_patch_mask"):
+    for k in ("cls", "patch", "patch_mask", "patch_aug", "context_patch", "context_patch_mask"):
         if k not in bundle or bundle[k] is None:
             continue
         v = bundle[k]
@@ -222,7 +222,7 @@ def train_unified_fold(
     t0 = time.perf_counter()
     model = V34UnifiedModel(cfg, layers_1based=(3, 6, 9, 12)).to(device)
 
-    # 预置整个 outer-train 所需的 token 到 GPU，避免逐 batch 传输瓶颈
+    # 预置整个 outer-train 所需的 token 到 GPU（增强视图也只按 outer-train 索引装载）
     ot_gpu = gpu_token_store(train_bundle, outer_train_idx, device)
     # inner_train_idx / inner_dev_idx 是 train_bundle 的全局索引，转为相对 ot_gpu 的位置
     pos_of_global = np.full(len(y_all), -1, dtype=np.int64)
@@ -492,7 +492,7 @@ def train_unified_fold(
 
     # 直接对 train_bundle 的 outer_val_idx 切片推理（Context 实验同时切 context_* 张量）
     val_bundle: dict[str, Any] = {}
-    for k in ("cls", "patch", "patch_mask", "context_patch", "context_patch_mask"):
+    for k in ("cls", "patch", "patch_mask", "patch_aug", "context_patch", "context_patch_mask"):
         if k in train_bundle and train_bundle[k] is not None:
             v = train_bundle[k]
             val_bundle[k] = torch.as_tensor(v[outer_val_idx])
