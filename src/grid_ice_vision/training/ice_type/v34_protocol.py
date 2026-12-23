@@ -448,8 +448,8 @@ def split_inner_dev_groups(
     try:
         n_splits = min(7, n_unique_groups)
         sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
-        # 取第一个 fold 作为 inner-dev，保证不重叠且覆盖接近 1/n_splits
-        dev_pos, _ = next(sgkf.split(np.zeros(len(outer_tr_arr)), yy, tr_groups))
+        # StratifiedGroupKFold.split 返回 (train_idx, test_idx)：取 test_idx 作为 inner-dev（约 1/7 样本）
+        _, dev_pos = next(sgkf.split(np.zeros(len(outer_tr_arr)), yy, tr_groups))
         is_dev[dev_pos] = True
     except ValueError:
         uniq = np.unique(tr_groups)

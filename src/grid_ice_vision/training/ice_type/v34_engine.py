@@ -626,11 +626,15 @@ def train_c1_baseline_exact(
     }
     head_trained.to(device).eval()
     lg_parts = []
+    feat_parts = []
     with torch.no_grad():
         for s in range(0, len(outer_val_idx), 256):
             batch = {k: v[s : s + 256].to(device) for k, v in val_bundle_f.items()}
-            lg_parts.append(head_trained(batch).float().cpu().numpy())
+            feat = head_trained.readout(batch, batch["patch_mask"].bool())
+            lg_parts.append(head_trained.head(feat).float().cpu().numpy())
+            feat_parts.append(feat.float().cpu().numpy())
     logits_val = np.concatenate(lg_parts, axis=0)
+    extra_c1: dict[str, np.ndarray] = {"ice_pooled": np.concatenate(feat_parts, axis=0)}
     ckpt_str = ""
     if checkpoint_path is not None:
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
@@ -646,6 +650,7 @@ def train_c1_baseline_exact(
         ckpt_str = str(checkpoint_path)
     return {
         "logits_val": logits_val,
+        "extra_val": extra_c1,
         "train_info": {
             "best_epoch": int(info["best_epoch"]),
             "best_inner_dev_macro_f1": round(float(info["best_val_macro_f1"]), 6),

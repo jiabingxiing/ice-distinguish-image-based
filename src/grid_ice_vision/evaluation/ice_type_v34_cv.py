@@ -87,6 +87,7 @@ def effective_rank(features: np.ndarray) -> float:
     x = x - x.mean(axis=0, keepdims=True)
     if x.shape[0] < 2:
         return 0.0
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
     s = np.linalg.svd(x, compute_uv=False)
     sv2 = (s**2) / max(float((s**2).sum()), 1e-12)
     nz = sv2[sv2 > 1e-12]
@@ -159,7 +160,7 @@ def run_cv_experiment(
     RUN_PRED_DIR.mkdir(parents=True, exist_ok=True)
     payload = folds_payload or load_group_folds()
     fold_hash = payload["fold_hash"]
-    all_folds = [int(f) for f in payload["folds"]]
+    all_folds = list(range(int(payload["n_folds"])))
     run_folds = [int(f) for f in folds_to_run] if folds_to_run is not None else all_folds
 
     train_bundle = load_train_token_bundle()
@@ -323,6 +324,7 @@ def run_cv_experiment(
                     checkpoint_path=ckpt_path,
                 )
                 logits_va = np.asarray(res["logits_val"], dtype=np.float32)
+                extra_val = dict(res.get("extra_val", {}))
                 info = res["train_info"]
             else:
                 train_b = dict(train_input)
@@ -708,8 +710,15 @@ def run_cv_experiment(
         p = PREDICTION_DIR_V34 / f"{spec.experiment_id}_oof_seed{s}.npz"
         with np.load(p, allow_pickle=False) as z:
             pooled_per_seed.append(np.asarray(z["ice_pooled"], dtype=np.float64))
-    mean_pooled = np.mean(np.stack(pooled_per_seed, axis=0), axis=0)
-    pooled_geom = feature_geometry_diagnostics(mean_pooled, y_all[present_common])
+    mean_pooled_raw = np.stack(pooled_per_seed, axis=0)
+    if np.isfinite(mean_pooled_raw).any():
+        # 若某 seed 部分行是 NaN（如只跑部分 fold 或 C1 exact 未记录 pooled），只保留所有 seed 有限且非零的行
+        valid_rows = np.isfinite(mean_pooled_raw).all(axis=(0, 2)) & (np.abs(mean_pooled_raw).sum(axis=(0, 2)) > 0)
+        mean_pooled = mean_pooled_raw[:, valid_rows, :].mean(axis=0) if valid_rows.any() else np.zeros((int(present_common.sum()), 4))
+        y_pooled = y_all[present_common][valid_rows] if valid_rows.any() else np.zeros(int(present_common.sum()), dtype=np.int64)
+        pooled_geom = feature_geometry_diagnostics(mean_pooled, y_pooled) if valid_rows.any() else {"note": "no pooled features recorded"}
+    else:
+        pooled_geom = {"note": "no pooled features recorded"}
 
     macro_vals = np.asarray([r["pooled_macro_f1"] for r in seed_summary], dtype=np.float64)
     summary = {
