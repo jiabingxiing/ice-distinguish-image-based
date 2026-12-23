@@ -122,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
                 lg_c = np.asarray(zc["logits"])
                 y_c = np.asarray(zc["y"])
                 cam_c = np.asarray(zc["camera_ids"]).astype(str)
+                ids_c = np.asarray(zc["image_ids"]).astype(str)
             lg_b, _y_b, _cam_b = c1_ref[s]
             # 对齐 image_id（若二者都完整则顺序一致）
             pd = paired_delta_summary(
@@ -130,10 +131,7 @@ def main(argv: list[str] | None = None) -> int:
                 y_c,
                 cam_c,
                 np.asarray(
-                    [
-                        payload["sample_fold"][str(i)]
-                        for i in np.asarray(zc["image_ids"]).astype(str).tolist()
-                    ],
+                    [payload["sample_fold"][str(i)] for i in ids_c.tolist()],
                     dtype=np.int64,
                 ),
             )

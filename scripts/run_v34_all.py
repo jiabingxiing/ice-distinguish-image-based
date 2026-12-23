@@ -106,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     seeds_arg = str(args.seed) if args.seed is not None else args.seeds
     for ph in phases:
         if args.dry_run and ph not in ("P2", "P2b"):
-            print(f"[v34-all dry-run] would run phase {ph} device={args.device} seeds={seeds_arg} (no training started)")
+            print(
+                f"[v34-all dry-run] would run phase {ph} device={args.device} seeds={seeds_arg} (no training started)"
+            )
             continue
         if ph == "P0":
             _run_script("audit_v34.py", [])

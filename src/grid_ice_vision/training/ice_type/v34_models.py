@@ -122,7 +122,7 @@ class V34UnifiedModel(nn.Module):
         nn.init.zeros_(last_linear.weight)
         nn.init.constant_(last_linear.bias, 2.0)
         self._strip_inactive_heads()
-        # 辅助头放在最后创建：保证不带辅助头的控制组与带辅助头模型共享 adapter/readout/head 的初始化 RNG 序列完全一致
+        # 辅助头最后创建，保证控制组与实验组共享核心层的初始化 RNG 一致
         self.mixed_head = nn.Linear(cfg.embed_dim, 1) if cfg.lambda_mixed > 0 else None
         self.shape_heads = nn.ModuleDict(
             {t: nn.Linear(cfg.embed_dim, int(cfg.shape_num_classes[t])) for t in cfg.aux_targets}
@@ -149,7 +149,7 @@ class V34UnifiedModel(nn.Module):
         )
         mb = patch_mask.bool() if patch_mask is not None else None
         pooled = self.readout({"patch": h}, mb)
-        # h 为 (B, L, N, C)，layer-6 对应层维索引 shape_layer_idx（1），故取 h[:, self.shape_layer_idx]
+        # h 形状为 (B, L, N, C)，取第 shape_layer_idx 层得到 (B, N, C)
         return h, pooled, h[:, self.shape_layer_idx]
 
     def forward_train(self, inputs: Mapping[str, Tensor]) -> dict[str, Any]:

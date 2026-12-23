@@ -346,7 +346,11 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 scaler = CausalWeatherScaler.from_dict(ckd["normalizer"])
                 wm = WeatherFusionModel(
-                    mode=mode_map[mname], visual_dim=384, n_classes=4, weather_hidden=64, dropout=0.2
+                    mode=mode_map[mname],
+                    visual_dim=384,
+                    n_classes=4,
+                    weather_hidden=64,
+                    dropout=0.2,
                 ).to(device)
                 wm.load_state_dict(ckd["model_state_dict"])
                 wm.eval()

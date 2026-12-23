@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """P3 Patch 级不变性：梯度必须到达分类路径共享参数，且忽略无效 Patch。"""
 
 from __future__ import annotations
@@ -65,8 +64,8 @@ def test_symmetric_kl_non_negative_and_symmetric() -> None:
 
 
 def test_dual_view_loss_depends_on_patch_and_consistency_terms() -> None:
-    from grid_ice_vision.training.ice_type.v34_models import V34ModelConfig, V34UnifiedModel
     from grid_ice_vision.training.ice_type.v32_eval import seed_everything
+    from grid_ice_vision.training.ice_type.v34_models import V34ModelConfig, V34UnifiedModel
 
     seed_everything(7)
     cfg = V34ModelConfig(dual_view=True, use_adapter=True, lambda_patch=0.05, lambda_cons=0.05)

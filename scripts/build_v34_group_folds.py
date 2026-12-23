@@ -87,7 +87,6 @@ def build_folds_for_train(
     rng = np.random.default_rng(seed)
     jitter = rng.uniform(0.0, 1.0, size=n_g)
     # 组优先级：稀有类占比高或组大者优先（稀有类 rime/glaze/wet_snow/mixed 以总数倒数加权）
-    rarity = (g_cls / np.maximum(total_cls, 1.0)[None, :]).sum(axis=1)
     # 先按组大小降序（LPT 思想），对超大 Camera 优先落位，避免单个大组破坏样本量均衡
     order = sorted(range(n_g), key=lambda i: (-int(g_counts[i]), float(jitter[i])))
 
@@ -106,13 +105,19 @@ def build_folds_for_train(
             size_spread = float(size_after.max() - size_after.min()) / max(target_size, 1.0)
             size_excess = max(0.0, new_size - 1.15 * target_size) / max(target_size, 1.0)
             new_cls = bin_cls[f] + g_cls[gi]
-            cls_ratio_dev = np.mean(
-                ((new_cls / max(new_size, 1)) - (total_cls / total_cls.sum())) ** 2
-            ) * 100.0
+            cls_ratio_dev = (
+                np.mean(((new_cls / max(new_size, 1)) - (total_cls / total_cls.sum())) ** 2) * 100.0
+            )
             missing_penalty = sum(
                 2.0 for c in range(len(CLASSES)) if new_cls[c] == 0 and target_cls[c] > 20
             )
-            cost = 4.0 * size_spread + 8.0 * size_excess + 0.3 * float(cls_ratio_dev) + missing_penalty + float(jitter[gi]) * 1e-6
+            cost = (
+                4.0 * size_spread
+                + 8.0 * size_excess
+                + 0.3 * float(cls_ratio_dev)
+                + missing_penalty
+                + float(jitter[gi]) * 1e-6
+            )
             if cost < best_cost:
                 best_cost = cost
                 best_f = f

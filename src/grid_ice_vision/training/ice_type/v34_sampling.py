@@ -64,11 +64,7 @@ def compute_sampler_weights(
         if max_multiplier_of_mean is not None
         else (DEFAULT_MAX_WEIGHT_MULTIPLIER if strategy == "class_camera_balanced" else 0.0)
     )
-    cap = (
-        float(effective_cap_mult) * mean_w
-        if effective_cap_mult > 0
-        else float("inf")
-    )
+    cap = float(effective_cap_mult) * mean_w if effective_cap_mult > 0 else float("inf")
     clipped_mask = raw_w > cap + 1e-15
     w = raw_w.copy()
     n_clip = 0

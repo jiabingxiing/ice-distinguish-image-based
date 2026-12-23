@@ -448,7 +448,7 @@ def split_inner_dev_groups(
     try:
         n_splits = min(7, n_unique_groups)
         sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
-        # StratifiedGroupKFold.split 返回 (train_idx, test_idx)：取 test_idx 作为 inner-dev（约 1/7 样本）
+        # 取 StratifiedGroupKFold 的 test_idx 作为 inner-dev（约 1/7 样本）
         _, dev_pos = next(sgkf.split(np.zeros(len(outer_tr_arr)), yy, tr_groups))
         is_dev[dev_pos] = True
     except ValueError:

@@ -620,6 +620,7 @@ def train_c1_baseline_exact(
         np.asarray(y_all)[inner_dev_idx],
         cfg=cfg,
     )
+    assert isinstance(head_trained, TokenHeadV32)
     val_bundle = _bundle_slice_tensors(train_bundle, outer_val_idx)
     val_bundle_f = {
         k: (v.bool() if k == "patch_mask" else v.to(device).float()) for k, v in val_bundle.items()
@@ -630,6 +631,7 @@ def train_c1_baseline_exact(
     with torch.no_grad():
         for s in range(0, len(outer_val_idx), 256):
             batch = {k: v[s : s + 256].to(device) for k, v in val_bundle_f.items()}
+            assert isinstance(head_trained, TokenHeadV32)
             feat = head_trained.readout(batch, batch["patch_mask"].bool())
             lg_parts.append(head_trained.head(feat).float().cpu().numpy())
             feat_parts.append(feat.float().cpu().numpy())
