@@ -330,7 +330,6 @@ def main(argv: list[str] | None = None) -> int:
     import csv
 
     grad_rows: list[dict[str, Any]] = []
-    grad_summary: list[dict[str, Any]] = []
     validity_rows: list[dict[str, Any]] = []
     from grid_ice_vision.training.ice_type.v34_attributes import build_task_label_arrays
 
@@ -446,7 +445,6 @@ def main(argv: list[str] | None = None) -> int:
     # paired delta CSV（S1/S2/S3 vs S0）
     paired_rows: list[dict[str, Any]] = []
     for cid in ("S1", "S2", "S3"):
-        s_info = summaries[cid]
         pd_p = METRICS_DIR_V34 / f"P4b_{cid}_seed_fold_metrics.csv"
         if pd_p.exists():
             with pd_p.open("r", encoding="utf-8") as f:
